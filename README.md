@@ -22,6 +22,9 @@ An offline Android racing-management game built around the real 2026 Formula 1 s
   - HUD like Lap Rat: circuit panel with next-corner glyph + distance and live minimap (top left/right), gear + speed + lap timer + vs-Pace-car delta card with LF/RF/LR/RR tyre chips (bottom left), vertical THR/BRK slider (right), 2× speed toggle and restart-attempt button.
   - Sector popups (S1/S2/S3 with delta vs the pace car), lap popups, lock-up, track-limits ×1/×2 toasts and penalty toast.
   - Carry too much speed into a corner and the car runs wide off the racing line; brake harder than 80% and the wheels lock (less braking, less steering).
+  - **Drift, slide and spin mechanics**: flooring the throttle at low speed spins up the rear tyres (wheelspin, less drive, rear smoke); doing it while turning rotates the car into a power-oversteer slide. Braking harder than 78% mid-corner locks the rears and spins the car — past ~80° of yaw you are in a full spin until you slow right down. Lift off to let the tyres bite again; slide friction scrubs speed. The car body visibly yaws with the slide, the HUD shows SLIDE / WHEELSPIN / SPIN! and the rear wheel chips go amber/red.
+  - Motion feel: fixed-step physics is interpolated to the frame rate (no stepping/judder), track outline, heading and racing line are low-pass filtered (no camera jitter in curves), the camera zooms out with speed, shakes on kerbs/lock-ups/slides, brake discs glow, speed streaks run past at the edges, and a procedural audio synth gives engine pitch/gear changes, tyre squeal, kerb buzz and spin noise (♪ button mutes).
+  - The track is 14.8 m wide with 9 m run-off and 1.4 m kerbs, camera zoomed to show the road at ~26–30% of screen width, so the lane, white line, kerbs and your position in the road are easy to read.
   - Three off-track excursions = +3.0 s track-limits penalty. Hitting the barrier is a crash — a DNF in the race, a void lap in qualifying.
   - "vs Pace car" is a live comparison against the perfect lap for your current car: your projected lap is ranked against seven pace-car benchmarks (so you start ~8th and climb to 1st when you are ahead of target pace). In the race, the card switches to your live race position.
 - **Team management**
@@ -58,10 +61,11 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.1.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.2.0-debug.apk`.
 
 ## Changelog
 
+- **1.2.0** — Mechanics and feel overhaul after play-testing. Understeer is now real (flat-out cornering crashes instead of sticking); added power oversteer / wheelspin, brake-while-turning spin, visible car yaw and drift/slide smoke and skid marks; wider track (14.8 m) with wider kerbs and a closer camera so you can read your road position; smoothed outline/heading/racing line and frame-interpolated scrolling to kill curve jitter; speed-based zoom, speed streaks, kerb/lock/slide shake, brake-disc glow and brake/throttle % readouts; procedural engine/tyre/kerb audio with a mute button.
 - **1.1.0** — Gameplay rebuilt to match Lap Rat: real circuit outlines for all 23 rounds, heading-up rotating top-down camera with the car fixed centre-screen, red/white kerbs, painted run-off strips, barriers, chequered start line, 300/200/100 braking boards, block scenery, cyan racing line; new HUD (circuit panel with corner glyph + distance + minimap, gear/speed/timer/tyre-chip driver card with "vs Pace car" delta, THR/BRK capsule slider, 2× speed, restart attempt, countdown and onboarding tooltip); sector/lap popups and track-limits / lock-up / penalty toasts based on a standing and flying reference profile for the player's actual car.
 - **1.0.1** — Most-wanted next action on the home Next Grand Prix card (arrange logistics / start practice / skip to qualifying / start qualifying / start race). Logistics now shows a confirmed-order summary with a clear "Go to race weekend →" button and a "Change order" option instead of leaving you on an "Update order" form. Equal-width KPI tiles and upgrade category tabs so the third tile and "Efficiency" label no longer squish or wrap.
 - **1.0.0** — First release: 2026 grid and calendar, career and Live Season modes, Lap Rat-style hot-lap driving, logistics, upgrades and $215M cost cap.

@@ -55,12 +55,18 @@ class CarSim(val track: Track, val perf: CarPerf) {
     var lat: Double = 0.0        // lateral offset from the racing line (m, + = right)
     var latVel: Double = 0.0
     var locked: Boolean = false  // wheels currently locked
+    var sliding: Boolean = false // tyres past their limit: car is sliding wide / drifting
+    var wheelspin: Boolean = false // too much throttle for the available traction
+    var spinning: Boolean = false  // big spin: car rotated past recovery until it slows down
+    var yaw: Double = 0.0        // body rotation vs travel direction (rad, + = clockwise / right)
+    var yawVel: Double = 0.0
     var flatspot: Boolean = false
     var offTrack: Boolean = false
     var lapCrossed: Boolean = false
     var pendingLockEvent: Boolean = false
     var pendingOffEvent: Boolean = false
     var pendingCrash: Boolean = false
+    var pendingSpinEvent: Boolean = false
     var pendingOffTrackNow: Boolean = false
 
     /** Lateral distance from centreline (positive = right). */
@@ -70,9 +76,11 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
     fun reset() {
         s = 0.0; v = 0.0; lat = 0.0; latVel = 0.0
-        locked = false; flatspot = false; offTrack = false
+        locked = false; sliding = false; wheelspin = false; spinning = false
+        yaw = 0.0; yawVel = 0.0
+        flatspot = false; offTrack = false
         lapCrossed = false; pendingLockEvent = false; pendingOffEvent = false
-        pendingCrash = false
+        pendingCrash = false; pendingSpinEvent = false
     }
 
     /** Advance physics by dt seconds. input: -1 full brake .. +1 full throttle. */
@@ -81,6 +89,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         pendingLockEvent = false
         pendingOffEvent = false
         pendingCrash = false
+        pendingSpinEvent = false
 
         val throttle = input.coerceIn(0.0, 1.0)
         val brake = (-input).coerceIn(0.0, 1.0)
@@ -94,6 +103,69 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
         val off = isOffTrack()
 
+        // cornering demand first, so sliding wide also scrubs speed
+        val kLine = geom.lineCurvAt(s)
+        val steer = (abs(kLine) / 0.010).coerceIn(0.0, 1.0)
+        val lowGear = (1.0 - v / (perf.topSpeed * 0.86)).coerceIn(0.0, 1.0)
+
+        // ---- traction / oversteer ----------------------------------------------------------
+        // Too much throttle lights up the rears; while steering that rotates the car (power
+        // oversteer). Braking hard while turning unloads the rear and spins it (brake oversteer).
+        var yawTorque = 0.0
+        wheelspin = throttle > 0.88 && lowGear > 0.04 && v < perf.topSpeed * 0.80
+        val thrOver = ((throttle - 0.86) / 0.14).coerceIn(0.0, 1.0)
+        if (thrOver > 0.0 && steer > 0.04 && v > 2.0 && !off) {
+            yawTorque += sign(kLine) * thrOver * lowGear * (0.25 + steer) * 7.5
+        }
+        val brkOver = ((brake - 0.78) / 0.22).coerceIn(0.0, 1.0)
+        if (brkOver > 0.0 && steer > 0.04 && v > 14.0 && !off) {
+            yawTorque += sign(kLine) * brkOver * (0.2 + steer) * (if (locked) 9.0 else 4.5)
+        }
+        val tractionLoss = wheelspin || brkOver > 0.25
+        yawVel += (yawTorque - yaw * (if (tractionLoss) 2.0 else 5.5) - yawVel * 2.6) * dt
+        if (yawVel > 5.0) yawVel = 5.0
+        if (yawVel < -5.0) yawVel = -5.0
+        yaw += yawVel * dt
+        if (yaw > 3.05) { yaw = 3.05; yawVel = 0.0 }
+        if (yaw < -3.05) { yaw = -3.05; yawVel = 0.0 }
+        if (!spinning && abs(yaw) > 1.40) {
+            spinning = true
+            pendingSpinEvent = true
+        }
+        if (spinning && v < 9.0) spinning = false
+        val yawLoss = (abs(yaw) / 1.6).coerceIn(0.0, 1.0)
+        val cornering = steer > 0.03 || abs(latVel) > 1.0
+
+        val gripMult = (if (off) 0.34 else 1.0) *
+                (if (locked) 0.26 else 1.0) *
+                (if (flatspot) 0.96 else 1.0) *
+                (1.0 - 0.42 * yawLoss) *
+                (if (spinning) 0.55 else 1.0)
+        val avail = perf.grip * track.gripScale * gripMult
+        val need = v * v * abs(kLine)
+        var latAcc = 0.0
+        var excess = 0.0
+        if (need > avail && v > 4.0 && !off) {
+            // understeer: too fast for the corner -> the car washes wide; the self-steer
+            // cannot keep it on the racing line once the tyres are past their limit
+            excess = need - avail
+            latAcc += -sign(kLine) * (excess * 1.5 + 1.4)
+        }
+        if (locked && v > 16.0 && abs(kLine) > 0.0008) {
+            latAcc += -sign(kLine) * 6.0
+        }
+        // once the body is rotated (oversteer / spin) the car keeps sliding outward
+        if (abs(yaw) > 0.12) {
+            latAcc += -sign(yaw) * (abs(yaw) - 0.12) * 2.6 * (if (sign(yaw) == sign(kLine)) 1.0 else 0.5)
+        }
+        val slidingNow = excess > 0.0 || (locked && v > 8.0) || abs(yaw) > 0.25
+        sliding = slidingNow
+        // self-aligning steering: weak while the tyres are sliding so the car drifts wide and
+        // carries its momentum; it only bites again once you have slowed below the limit
+        val align = if (off) 0.55 else if (slidingNow) 0.62 else 1.55
+        val damp = if (off) 1.2 else if (slidingNow) 1.1 else 2.3
+        latAcc += -lat * align * (if (locked) 0.35 else 1.0) - latVel * damp
+
         // longitudinal
         var accel = 0.0
         if (throttle > 0.0 && v < perf.topSpeed) {
@@ -101,31 +173,20 @@ class CarSim(val track: Track, val perf: CarPerf) {
             accel += throttle * perf.accel * (1.0 - 0.58 * r * r)
         }
         if (brake > 0.0) {
-            accel -= brake * perf.brake * (if (locked) 0.62 else 1.0)
+            accel -= brake * perf.brake * (if (locked) 0.55 else 1.0)
         }
         // drag + rolling resistance, more on grass
         accel -= 0.5 + 0.00025 * v * v
-        if (off) accel -= 6.5 + 0.0020 * v * v
+        if (excess > 0.0) accel -= excess * 0.26      // tyre scrub while sliding wide
+        if (abs(latVel) > 0.4) accel -= abs(latVel) * 1.1   // slide friction bleeding speed
+        if (abs(yaw) > 0.3) accel -= abs(yaw) * 1.6          // sideways tyres drag hard
+        if (spinning) accel -= 5.0
+        if (locked) accel -= 1.5                       // flat-spotted tyres drag
+        if (off) accel -= 8.5 + 0.0030 * v * v
+        if (wheelspin && accel > 0.0) accel *= 0.72    // spinning rears, less drive
         v = (v + accel * dt).coerceIn(0.0, perf.topSpeed)
 
-        // lateral / cornering
-        val kLine = geom.lineCurvAt(s)
-        val gripMult = (if (off) 0.45 else 1.0) *
-                (if (locked) 0.35 else 1.0) *
-                (if (flatspot) 0.97 else 1.0)
-        val avail = perf.grip * track.gripScale * gripMult
-        val need = v * v * abs(kLine)
-        var latAcc = 0.0
-        if (need > avail && v > 4.0) {
-            // understeer: not enough grip for this speed -> slide away from the corner apex
-            latAcc += -sign(kLine) * (need - avail) * 0.45
-        }
-        if (locked && v > 16.0 && abs(kLine) > 0.0008) {
-            latAcc += -sign(kLine) * 4.2
-        }
-        // self-aligning steering back toward the racing line
-        val align = (if (off) 1.3 else 3.4) * (if (locked) 0.25 else 1.0)
-        latAcc += -lat * align - latVel * (if (off) 1.6 else 2.6)
+        // lateral
         latVel += latAcc * dt
         lat += latVel * dt
 
@@ -167,7 +228,7 @@ data class LapRecord(
 
 data class SessionEvent(val kind: EventKind, val message: String)
 
-enum class EventKind { LOCKUP, OFF_TRACK, PENALTY, LAP, CRASH, FINISH }
+enum class EventKind { LOCKUP, OFF_TRACK, PENALTY, LAP, CRASH, SPIN, FINISH }
 
 /**
  * One timed session: practice (5:00 of hot laps), qualifying (best of 3 separate hot laps)
@@ -297,6 +358,9 @@ class HotLapSession(
                 penaltiesSec += GameData.TRACK_LIMIT_PENALTY_SEC
                 events.add(SessionEvent(EventKind.PENALTY, "Track limits: +3.0s"))
             }
+        }
+        if (sim.pendingSpinEvent) {
+            events.add(SessionEvent(EventKind.SPIN, "Spin! Ease off to recover"))
         }
         if (sim.pendingLockEvent) {
             totalLockups++

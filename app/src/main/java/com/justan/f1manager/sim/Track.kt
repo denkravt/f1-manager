@@ -15,8 +15,8 @@ import kotlin.math.sqrt
  */
 class TrackGeometry(val def: Circuit) {
     val n: Int = 1400
-    val halfWidth: Double = 6.2      // metres from centreline to white line
-    val runoff: Double = 8.5         // metres of grass/gravel before the barrier
+    val halfWidth: Double = 7.4      // metres from centreline to white line (14.8 m track)
+    val runoff: Double = 9.0         // metres of grass/gravel before the barrier
     val totalLen: Double = def.lengthKm * 1000.0
     val ds: Double = totalLen / n
     val x: DoubleArray
@@ -101,26 +101,28 @@ class TrackGeometry(val def: Circuit) {
             x[i] = (denseX[seg] + (denseX[j] - denseX[seg]) * f) * scale
             y[i] = (denseY[seg] + (denseY[j] - denseY[seg]) * f) * scale
         }
-        // 4. heading
-        heading = DoubleArray(n)
-        for (i in 0 until n) {
-            val a = (i - 1 + n) % n
-            val b = (i + 1) % n
-            heading[i] = atan2(y[b] - y[a], x[b] - x[a])
+        // 3b. low-pass the surveyed outline: removes polyline facets / survey noise that otherwise
+        //     appear as camera rotation jitter and a twitchy racing line
+        run {
+            val sx = smooth(x, 3)
+            val sy = smooth(y, 3)
+            for (i in 0 until n) { x[i] = sx[i]; y[i] = sy[i] }
         }
-        // 5. signed curvature (positive = turning right on screen)
-        val rawCurv = DoubleArray(n)
-        for (i in 0 until n) {
-            val a = (i - 1 + n) % n
-            val b = (i + 1) % n
-            rawCurv[i] = angleDiff(heading[b], heading[a]) / (2 * ds)
+        // 4. heading (vector-smoothed)
+        val rawHead = DoubleArray(n) { i ->
+            atan2(y[(i + 1) % n] - y[(i - 1 + n) % n], x[(i + 1) % n] - x[(i - 1 + n) % n])
         }
-        curv = smooth(rawCurv, 4)
-        // 6. racing line: move toward the inside of each corner, smoothed
+        heading = smoothAngles(rawHead, 2)
+        // 5. signed curvature (positive = turning right on screen), smoothed over ~50 m
+        val rawCurv = DoubleArray(n) { i ->
+            angleDiff(heading[(i + 1) % n], heading[(i - 1 + n) % n]) / (2 * ds)
+        }
+        curv = smooth(rawCurv, 6)
+        // 6. racing line: move toward the inside of each corner, generously smoothed so it flows
         val rawOff = DoubleArray(n) { i ->
-            (curv[i] * 520.0).coerceIn(-2.5, 2.5)
+            (curv[i] * 560.0).coerceIn(-3.2, 3.2)
         }
-        lineOff = smooth(rawOff, 14)
+        lineOff = smooth(rawOff, 28)
         // 7. curvature of the racing line
         val lx = DoubleArray(n)
         val ly = DoubleArray(n)
@@ -142,7 +144,7 @@ class TrackGeometry(val def: Circuit) {
             val b = (i + 1) % n
             rawLineCurv[i] = angleDiff(lineHeading[b], lineHeading[a]) / (2 * ds)
         }
-        lineCurv = smooth(rawLineCurv, 2)
+        lineCurv = smooth(rawLineCurv, 3)
     }
 
     private fun smooth(src: DoubleArray, half: Int): DoubleArray {
@@ -152,6 +154,21 @@ class TrackGeometry(val def: Circuit) {
             var sum = 0.0
             for (k in -half..half) sum += src[(i + k + n * 2) % n]
             out[i] = sum / win
+        }
+        return out
+    }
+
+    private fun smoothAngles(src: DoubleArray, half: Int): DoubleArray {
+        val out = DoubleArray(n)
+        for (i in 0 until n) {
+            var c = 0.0
+            var s = 0.0
+            for (k in -half..half) {
+                val a = src[(i + k + n * 2) % n]
+                c += cos(a)
+                s += sin(a)
+            }
+            out[i] = atan2(s, c)
         }
         return out
     }
@@ -274,8 +291,10 @@ object ReferenceDriver {
     /** Reference driver's throttle/brake input at the current state. */
     fun control(track: Track, profile: DoubleArray, s: Double, v: Double): Double {
         val target = track.geom.interp(profile, s)
+        val steer = (abs(track.geom.lineCurvAt(s)) / 0.010).coerceIn(0.0, 1.0)
+        val throttleCap = if (steer > 0.04) 0.80 else 1.0   // smooth driver: no wheelspin out of corners
         return if (v < target - 0.15) {
-            ((target - v) * 1.5 + 0.3).coerceIn(0.0, 1.0)
+            ((target - v) * 1.5 + 0.3).coerceIn(0.0, 1.0).coerceAtMost(throttleCap)
         } else {
             -((v - target) * 0.9).coerceIn(0.0, 0.74)
         }

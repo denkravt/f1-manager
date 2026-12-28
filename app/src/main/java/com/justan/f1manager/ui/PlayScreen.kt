@@ -27,6 +27,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -244,7 +245,7 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
         if (abs(g.curv[k]) > 0.004) {
             val k2 = (k + 2) % n
             val col = if ((k / 2) % 2 == 0) MapKerbRed else MapWhite
-            val edge = g.halfWidth + 0.30
+            val edge = g.halfWidth + 0.40
             for (side in doubleArrayOf(-1.0, 1.0)) {
                 curbs.add(
                     Seg(
@@ -252,7 +253,7 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
                         (g.y[k] + cos(g.heading[k]) * edge * side).toFloat(),
                         (g.x[k2] - sin(g.heading[k2]) * edge * side).toFloat(),
                         (g.y[k2] + cos(g.heading[k2]) * edge * side).toFloat(),
-                        col, 1.15f
+                        col, 1.40f
                     )
                 )
             }
@@ -432,6 +433,12 @@ private fun ordinal(n: Int): String = when {
     else -> "${n}th"
 }
 
+private fun onKerb(g: TrackGeometry, s: Double, lat: Double): Boolean {
+    if (abs(g.interp(g.curv, s)) < 0.004) return false
+    val cl = abs(g.lineOffAt(s) + lat)
+    return cl > g.halfWidth - 0.35 && cl < g.halfWidth + 1.4
+}
+
 private val PACE_OFFSETS = doubleArrayOf(0.980, 0.985, 0.989, 0.992, 0.995, 0.997, 0.999)
 
 private fun pacePosition(expectedLap: Double, projected: Double): Int {
@@ -479,6 +486,18 @@ fun PlayScreen(
     var sectorLeft by remember { mutableFloatStateOf(0f) }
     var lapPop by remember { mutableStateOf<Popup?>(null) }
     var lapLeft by remember { mutableFloatStateOf(0f) }
+    var soundOn by remember { mutableStateOf(true) }
+
+    // smoothed, frame-interpolated view state (kills fixed-step judder and camera jitter)
+    var viewS by remember(spec) { mutableFloatStateOf(0f) }
+    var viewLat by remember(spec) { mutableFloatStateOf(0f) }
+    var viewV by remember(spec) { mutableFloatStateOf(0f) }
+    var viewHead by remember(spec) { mutableFloatStateOf(geom.heading[0].toFloat()) }
+    val audio = remember(spec) { DriveAudio() }
+    DisposableEffect(spec) {
+        audio.start()
+        onDispose { audio.stop() }
+    }
 
     fun resetForAttempt() {
         input.value = 0f; input.target = 0f; input.dragging = false
@@ -486,6 +505,8 @@ fun PlayScreen(
         toast = null; toastLeft = 0f
         sectorPop = null; sectorLeft = 0f
         lapPop = null; lapLeft = 0f
+        viewS = 0f; viewLat = 0f; viewV = 0f
+        viewHead = geom.heading[0].toFloat()
     }
 
     LaunchedEffect(session) {
@@ -501,6 +522,10 @@ fun PlayScreen(
                 if (toastLeft > 0f) toastLeft -= dt.toFloat()
                 if (sectorLeft > 0f) sectorLeft -= dt.toFloat()
                 if (lapLeft > 0f) lapLeft -= dt.toFloat()
+
+                val s0 = sim.s
+                val l0 = sim.lat
+                val v0 = sim.v
 
                 if (session.phase == HotLapSession.Phase.RUNNING) {
                     if (countdown > 0f) {
@@ -538,6 +563,40 @@ fun PlayScreen(
                     acc = 0.0
                 }
 
+                // interpolate the rendered car between physics steps -> smooth world scroll
+                if (session.phase == HotLapSession.Phase.RUNNING && countdown <= 0f) {
+                    val totalLen = geom.totalLen
+                    var dsStep = sim.s - s0
+                    if (dsStep < -totalLen / 2) dsStep += totalLen
+                    if (dsStep > totalLen / 2) dsStep -= totalLen
+                    val alpha = (acc / FIXED_DT).coerceIn(0.0, 1.0)
+                    val sDisp = (((s0 + dsStep * alpha) % totalLen) + totalLen) % totalLen
+                    val lDisp = l0 + (sim.lat - l0) * alpha
+                    val vDisp = v0 + (sim.v - v0) * alpha
+                    viewS = sDisp.toFloat(); viewLat = lDisp.toFloat(); viewV = vDisp.toFloat()
+                    val slip = atan2(sim.latVel, max(vDisp, 6.0)).coerceIn(-0.42, 0.42)
+                    val target = geom.headingAt(sDisp) + slip * 0.8
+                    var dh = target - viewHead
+                    while (dh > Math.PI) dh -= 2 * Math.PI
+                    while (dh < -Math.PI) dh += 2 * Math.PI
+                    viewHead = (viewHead + dh * (1.0 - kotlin.math.exp(-dt * 16.0))).toFloat()
+                } else {
+                    viewS = sim.s.toFloat(); viewLat = sim.lat.toFloat(); viewV = sim.v.toFloat()
+                    viewHead = geom.headingAt(sim.s).toFloat()
+                }
+
+                // audio follows the rendered state
+                val kerbAudio = onKerb(geom, viewS.toDouble(), viewLat.toDouble())
+                audio.speedFrac = (viewV / 92f).coerceIn(0f, 1f)
+                audio.gear = gearFor(viewV.toDouble())
+                audio.throttle = input.value.coerceAtLeast(0f)
+                audio.brake = (-input.value).coerceAtLeast(0f)
+                audio.locked = sim.locked
+                audio.offTrack = sim.offTrack
+                audio.kerb = kerbAudio
+                audio.slide = max(abs(atan2(sim.latVel, max(viewV.toDouble(), 6.0))) * 3.0, abs(sim.yaw) * 0.8).toFloat().coerceIn(0f, 1f)
+                audio.running = session.phase == HotLapSession.Phase.RUNNING && countdown <= 0f && session.started
+
                 while (consumed < session.events.size) {
                     val ev = session.events[consumed++]
                     when (ev.kind) {
@@ -562,6 +621,10 @@ fun PlayScreen(
                         EventKind.CRASH -> {
                             toast = Toast("CRASH", "Into the wall", HudRed)
                             toastLeft = 2.0f
+                        }
+                        EventKind.SPIN -> {
+                            toast = Toast("SPIN!", "Ease off throttle and brake to recover", HudAmber)
+                            toastLeft = 1.8f
                         }
                         EventKind.LAP -> {
                             if (session.mode != SessionMode.QUALIFYING) {
@@ -597,9 +660,17 @@ fun PlayScreen(
         else CareerSim.liveRacePosition(spec.raceOpponents, session.totalTime(), session.laps.size)
     } else pacePos
 
-    val carX = geom.carPoint(sim.s, sim.lat).first
-    val carY = geom.carPoint(sim.s, sim.lat).second
-    val head = geom.headingAt(sim.s) + atan2(sim.latVel, max(sim.v, 5.0))
+    val viewSd = viewS.toDouble()
+    val viewLatd = viewLat.toDouble()
+    val viewVd = viewV.toDouble()
+    val carX = geom.carPoint(viewSd, viewLatd).first
+    val carY = geom.carPoint(viewSd, viewLatd).second
+    val head = viewHead.toDouble()
+    val kerbNow = onKerb(geom, viewSd, viewLatd)
+    val speedFrac = (viewVd / 92.0).coerceIn(0.0, 1.0).toFloat()
+    val slip = atan2(sim.latVel, max(viewVd, 6.0)).coerceIn(-0.5, 0.5)
+    val slideAmt = (abs(slip) * 2.4).coerceIn(0.0, 1.0).toFloat()
+    val slidingNow = slideAmt > 0.18f || sim.locked
 
     Box(
         modifier = Modifier
@@ -627,9 +698,13 @@ fun PlayScreen(
             // faint verge band tint for depth
             drawRect(MapVerge.copy(alpha = 0.35f), topLeft = Offset.Zero, size = Size(w, h))
 
-            val camScale = w / 80f                       // ~4.5 dp per metre at 360 dp wide
-            val fx = w * 0.42f
-            val fy = h * 0.585f
+            // speed-sensitive zoom: wide at top speed so braking zones come into view, tighter at low speed
+            val camScale = w / (56f + 12f * speedFrac)   // 6.43 -> 5.29 dp per metre (wide, readable road)
+            // rumble / slide shake: kerbs, locked wheels, off-track grass, plus a faint high-speed buzz
+            val shake = ((if (sim.locked) 2.8f else 0f) + (if (sim.offTrack) 2.0f else 0f) +
+                    (if (kerbNow) 1.1f else 0f) + speedFrac * 0.45f).dp.toPx()
+            val fx = w * 0.42f + sin(t * 2.3f) * shake
+            val fy = h * 0.585f + cos(t * 3.05f) * shake
             val rotDeg = (-Math.toDegrees(head) - 90.0).toFloat()
 
             withTransform({
@@ -665,16 +740,89 @@ fun PlayScreen(
                 for (b in world.boards) drawBoard(b)
             }
 
-            // ------- car (always upright, fixed to the camera focus)
-            val carLen = max(5.6f * camScale, 22.dp.toPx())
-            val carW = carLen * 0.38f
-            // lock-up skid marks
-            if (sim.locked && sim.v > 12.0) {
-                val alpha = 0.35f
-                drawLine(Color.Black.copy(alpha = alpha), Offset(fx - carW * 0.28f, fy + carLen * 0.15f), Offset(fx - carW * 0.28f + (sim.latVel * 0.15).toFloat(), fy + carLen * 1.05f), strokeWidth = carW * 0.16f, cap = StrokeCap.Round)
-                drawLine(Color.Black.copy(alpha = alpha), Offset(fx + carW * 0.28f, fy + carLen * 0.15f), Offset(fx + carW * 0.28f + (sim.latVel * 0.15).toFloat(), fy + carLen * 1.05f), strokeWidth = carW * 0.16f, cap = StrokeCap.Round)
+            // ------- car (always upright on the travel line; the body yaws visibly in a slide)
+            val carLen = max(5.0f * camScale, 20.dp.toPx())
+            val carW = carLen * 0.36f
+            val yawDeg = (-Math.toDegrees(slip) * 0.9 + Math.toDegrees(sim.yaw)).toFloat()
+            // skid marks
+            if ((sim.locked || slidingNow) && viewVd > 6.0) {
+                val alpha = 0.20f + 0.22f * max(slideAmt, if (sim.locked) 1f else 0f)
+                drawLine(Color.Black.copy(alpha = alpha), Offset(fx - carW * 0.30f, fy - carLen * 0.28f), Offset(fx - carW * 0.30f + (sim.latVel * 0.12).toFloat(), fy + carLen * 1.3f), strokeWidth = carW * 0.20f, cap = StrokeCap.Round)
+                drawLine(Color.Black.copy(alpha = alpha), Offset(fx + carW * 0.30f, fy - carLen * 0.28f), Offset(fx + carW * 0.30f + (sim.latVel * 0.12).toFloat(), fy + carLen * 1.3f), strokeWidth = carW * 0.20f, cap = StrokeCap.Round)
+                drawLine(Color.Black.copy(alpha = alpha * 0.8f), Offset(fx - carW * 0.36f, fy + carLen * 0.2f), Offset(fx - carW * 0.36f + (sim.latVel * 0.12).toFloat(), fy + carLen * 1.4f), strokeWidth = carW * 0.22f, cap = StrokeCap.Round)
+                drawLine(Color.Black.copy(alpha = alpha * 0.8f), Offset(fx + carW * 0.36f, fy + carLen * 0.2f), Offset(fx + carW * 0.36f + (sim.latVel * 0.12).toFloat(), fy + carLen * 1.4f), strokeWidth = carW * 0.22f, cap = StrokeCap.Round)
             }
-            drawCar(Offset(fx, fy), carLen, carW, teamColor)
+            rotate(yawDeg, pivot = Offset(fx, fy)) {
+                drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f))
+
+                // ---- feel overlays (rotate with the car) ----------------------------
+                // glowing brake discs when you are on the brakes (brighter = harder)
+                val brakeAmt = (-input.value).coerceIn(0f, 1f)
+                if (brakeAmt > 0.05f) {
+                    val glow = HudRed.copy(alpha = 0.16f + 0.34f * brakeAmt)
+                    val r = carW * (0.30f + 0.16f * brakeAmt)
+                    drawCircle(glow, radius = r, center = Offset(fx - carW * 0.52f, fy - carLen * 0.20f))
+                    drawCircle(glow, radius = r, center = Offset(fx + carW * 0.52f, fy - carLen * 0.20f))
+                    drawCircle(glow.copy(alpha = glow.alpha * 0.75f), radius = r, center = Offset(fx - carW * 0.55f, fy + carLen * 0.28f))
+                    drawCircle(glow.copy(alpha = glow.alpha * 0.75f), radius = r, center = Offset(fx + carW * 0.55f, fy + carLen * 0.28f))
+                }
+                // lock-up smoke pouring off the front tyres
+                if (sim.locked && viewVd > 8.0) {
+                    for (i in 0 until 6) {
+                        val ph = ((t * 0.05f + i * 0.2f) % 1f)
+                        val a = (1f - ph) * 0.24f
+                        val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * (0.42f + ph * 0.6f)
+                        val by = fy - carLen * 0.10f + ph * carLen * 1.7f
+                        drawCircle(Color.White.copy(alpha = a), radius = carW * (0.16f + ph * 0.55f), center = Offset(bx, by))
+                    }
+                }
+                // tyre smoke when sliding / drifting through a corner
+                if (!sim.locked && slideAmt > 0.25f && viewVd > 12.0) {
+                    for (i in 0 until 5) {
+                        val ph = ((t * 0.055f + i * 0.21f) % 1f)
+                        val a = (1f - ph) * 0.20f * slideAmt
+                        val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * (0.42f + ph * 0.7f)
+                        val by = fy + carLen * 0.2f + ph * carLen * 1.7f
+                        drawCircle(Color(0xFFE9E6DF).copy(alpha = a), radius = carW * (0.22f + ph * 0.75f), center = Offset(bx, by))
+                    }
+                }
+                // rear tyres lighting up under too much throttle
+                if (sim.wheelspin && viewVd < 75.0) {
+                    for (i in 0 until 4) {
+                        val ph = ((t * 0.07f + i * 0.25f) % 1f)
+                        val a = (1f - ph) * 0.22f
+                        val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * (0.40f + ph * 0.55f)
+                        val by = fy + carLen * 0.34f + ph * carLen * 1.1f
+                        drawCircle(Color(0xFFEDEAE3).copy(alpha = a), radius = carW * (0.18f + ph * 0.6f), center = Offset(bx, by))
+                    }
+                }
+            }
+            // dust when running through the grass / run-off
+            if (sim.offTrack && viewVd > 8.0) {
+                for (i in 0 until 5) {
+                    val ph = ((t * 0.045f + i * 0.24f) % 1f)
+                    val a = (1f - ph) * 0.55f
+                    val bx = fx + sin(i * 2.1f + t * 0.2f) * carW * 0.9f
+                    val by = fy + carLen * 0.3f + ph * carLen * 1.5f
+                    drawCircle(MapRunoff.copy(alpha = a), radius = carW * (0.25f + ph * 0.9f), center = Offset(bx, by))
+                }
+            }
+            // speed streaks rushing past at the screen edges
+            if (speedFrac > 0.28f) {
+                val k = ((speedFrac - 0.28f) / 0.72f).coerceIn(0f, 1f)
+                for (i in 0 until 20) {
+                    val lane = ((i * 37) % 29) / 100f
+                    val px = if (i % 2 == 0) lane * w else w - lane * w
+                    val phase = ((i * 0.37f) + t * (0.02f + 0.04f * k)) % 1f
+                    val y = phase * (h + 180f) - 90f
+                    val len = (30f + 110f * k) * density
+                    drawLine(
+                        Color.White.copy(alpha = 0.09f + 0.20f * k),
+                        Offset(px, y), Offset(px, y + len),
+                        strokeWidth = (1.8f + 1.8f * k) * density, cap = StrokeCap.Round
+                    )
+                }
+            }
         }
 
         // ------------------------------------------------------------ HUD
@@ -694,10 +842,11 @@ fun PlayScreen(
                     }
                 }
                 RoundBtn("2×", active = fastForward) { fastForward = !fastForward }
+                RoundBtn("♪", active = soundOn) { soundOn = !soundOn; audio.enabled = soundOn }
             }
 
             // top-right: track panel with next corner + minimap
-            val cornerInfo = world.nextCorner(if (started || session.laps.isNotEmpty()) sim.s else 0.0)
+            val cornerInfo = world.nextCorner(if (started || session.laps.isNotEmpty()) viewSd else 0.0)
             TrackPanel(
                 spec, world, cornerInfo, carX, carY, teamColor,
                 Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 6.dp)
@@ -819,12 +968,13 @@ fun PlayScreen(
             // throttle / brake slider (right edge)
             ThrottleSlider(
                 input.value, running && countdown <= 0f,
-                Modifier.align(Alignment.CenterEnd).padding(end = 4.dp).width(46.dp).fillMaxHeight(0.52f)
+                Modifier.align(Alignment.CenterEnd).padding(end = 3.dp).width(52.dp).fillMaxHeight(0.52f)
             )
 
             // bottom-left driver card
             DriverCard(
-                spec, session, sim, world, livePos, pacePos, liveDelta, started,
+                spec, session, sim, world, livePos, pacePos, liveDelta, started, input.value, viewVd,
+                (abs(slip) * 2.4).coerceIn(0.0, 1.0).toFloat(), slidingNow,
                 Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 14.dp)
             )
 
@@ -931,9 +1081,13 @@ fun PlayScreen(
 
 // ------------------------------------------------------------------ drawing
 
-private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color) {
+private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color, brake: Float = 0f) {
     val x = c.x
     val y = c.y
+    // tail-light glow grows with brake pressure
+    if (brake > 0.04f) {
+        drawCircle(Color(0xFFFF3B30).copy(alpha = 0.30f + 0.55f * brake), radius = w * (0.32f + 0.22f * brake), center = Offset(x, y + len * 0.37f))
+    }
     // shadow
     drawRoundRect(
         Color.Black.copy(alpha = 0.28f),
@@ -1137,8 +1291,8 @@ private fun ThrottleSlider(value: Float, enabled: Boolean, modifier: Modifier = 
             // capsule
             drawRoundRect(HudBg, cornerRadius = radius, size = size)
             drawRoundRect(Hairline, topLeft = Offset(0.75f, 0.75f), size = Size(w - 1.5f, h - 1.5f), cornerRadius = radius, style = Stroke(1.2.dp.toPx()))
-            val topPad = 26.dp.toPx()
-            val bottomPad = 26.dp.toPx()
+            val topPad = 34.dp.toPx()
+            val bottomPad = 34.dp.toPx()
             val innerTop = topPad
             val innerBottom = h - bottomPad
             val mid = (innerTop + innerBottom) / 2f
@@ -1170,17 +1324,34 @@ private fun ThrottleSlider(value: Float, enabled: Boolean, modifier: Modifier = 
             val tw = w * 0.56f; val th = w * 0.32f
             drawRoundRect(Color.Black.copy(alpha = 0.16f), topLeft = Offset((w - tw) / 2f + 1f, ty - th / 2f + 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f))
             drawRoundRect(HudBg, topLeft = Offset((w - tw) / 2f, ty - th / 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f))
-            drawRoundRect(HudInk.copy(alpha = 0.75f), topLeft = Offset((w - tw) / 2f, ty - th / 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f), style = Stroke(1.8.dp.toPx()))
-            drawLine(HudInk.copy(alpha = 0.55f), Offset(w / 2f - tw * 0.16f, ty), Offset(w / 2f + tw * 0.16f, ty), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+            val thumbEdge = when {
+                value > 0.06f -> HudGreen
+                value < -0.06f -> HudRed
+                else -> HudInk.copy(alpha = 0.75f)
+            }
+            drawRoundRect(thumbEdge, topLeft = Offset((w - tw) / 2f, ty - th / 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f), style = Stroke(2.4.dp.toPx()))
+            drawLine(thumbEdge.copy(alpha = 0.8f), Offset(w / 2f - tw * 0.16f, ty), Offset(w / 2f + tw * 0.16f, ty), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
         }
-        Text(
-            "THR", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (value > 0.01f) HudGreen else HudSoft,
-            letterSpacing = 0.4.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 7.dp)
-        )
-        Text(
-            "BRK", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (value < -0.01f) HudRed else HudSoft,
-            letterSpacing = 0.4.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp)
-        )
+        Column(
+            Modifier.align(Alignment.TopCenter).padding(top = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("THR", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (value > 0.01f) HudGreen else HudSoft, letterSpacing = 0.4.sp)
+            Text(
+                if (value > 0.02f) "${(value * 100).toInt()}%" else " ",
+                fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudGreen
+            )
+        }
+        Column(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                if (value < -0.02f) "${(-value * 100).toInt()}%" else " ",
+                fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudRed
+            )
+            Text("BRK", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (value < -0.01f) HudRed else HudSoft, letterSpacing = 0.4.sp)
+        }
     }
 }
 
@@ -1194,6 +1365,10 @@ private fun DriverCard(
     pacePos: Int,
     delta: Double,
     started: Boolean,
+    inputValue: Float,
+    speedV: Double,
+    slideAmt: Float,
+    sliding: Boolean,
     modifier: Modifier = Modifier
 ) {
     val modeTag = when (spec.mode) {
@@ -1201,13 +1376,17 @@ private fun DriverCard(
         SessionMode.QUALIFYING -> "Q ${session.attemptIndex + 1}/${session.attempts}"
         SessionMode.RACE -> "LAP ${min(session.laps.size + 1, session.totalLaps)}/${session.totalLaps}"
     }
-    val gear = gearFor(sim.v)
+    val gear = gearFor(speedV)
     val headline = when (spec.mode) {
         SessionMode.RACE -> "P$livePos · Race"
         else -> "vs Pace car"
     }
-    val wheelFront = when { sim.locked -> HudRed; sim.offTrack -> HudAmber; else -> HudGreen }
-    val wheelRear = if (sim.offTrack) HudAmber else HudGreen
+    val wheelFront = when { sim.locked -> HudRed; sim.spinning || sim.offTrack || sliding -> HudAmber; else -> HudGreen }
+    val wheelRear = when {
+        sim.spinning || sim.wheelspin -> HudRed
+        sim.offTrack || sliding -> HudAmber
+        else -> HudGreen
+    }
 
     Column(
         modifier.width(156.dp)
@@ -1239,9 +1418,20 @@ private fun DriverCard(
         }
         VSpace(2.dp)
         Row(verticalAlignment = Alignment.Bottom) {
-            Text("%.0f".format(sim.v * 3.6), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+            Text("%.0f".format(speedV * 3.6), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
             HSpace(4.dp)
             Text("kph", fontSize = 10.sp, color = HudSoft, modifier = Modifier.padding(bottom = 6.dp))
+            Spacer(Modifier.weight(1f))
+            val pct = (kotlin.math.abs(inputValue) * 100).toInt()
+            when {
+                inputValue < -0.03f -> Text("BRAKE ${pct}%", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudRed, modifier = Modifier.padding(bottom = 6.dp))
+                sim.spinning -> Text("SPIN!", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudRed, modifier = Modifier.padding(bottom = 6.dp))
+                sim.wheelspin && (abs(sim.yaw) > 0.08 || (speedV < 24 && inputValue > 0.85)) ->
+                    Text("WHEELSPIN", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudAmber, modifier = Modifier.padding(bottom = 6.dp))
+                sliding && slideAmt > 0.18f -> Text("SLIDE", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudAmber, modifier = Modifier.padding(bottom = 6.dp))
+                inputValue > 0.03f -> Text("POWER ${pct}%", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudGreen, modifier = Modifier.padding(bottom = 6.dp))
+                else -> Text("COAST", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudSoft, modifier = Modifier.padding(bottom = 6.dp))
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(fmtLap(if (session.lapClock < 0.0005) 0.0 else session.lapClock), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = HudInk, letterSpacing = 0.3.sp)
