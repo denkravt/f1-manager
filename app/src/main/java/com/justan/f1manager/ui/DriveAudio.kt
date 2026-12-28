@@ -16,6 +16,7 @@ class DriveAudio {
     @Volatile var enabled = true
     @Volatile var running = false
     @Volatile var speedFrac = 0f
+    @Volatile var rpm = 0f
     @Volatile var gear = 1
     @Volatile var throttle = 0f
     @Volatile var brake = 0f
@@ -64,28 +65,32 @@ class DriveAudio {
             var alive = true
             while (!stopFlag && alive) {
                 val sf = speedFrac.coerceIn(0f, 1f)
+                val rp = rpm.coerceIn(0f, 1f)
                 val g = gear.coerceIn(1, 8)
-                val pos = ((sf * 8f) - (g - 1)).coerceIn(0f, 1f)
-                val freq = 52.0 + 118.0 * pos + g * 9.0
-                val engAmp = if (!running) 0.0 else (0.07 + 0.11 * throttle).toDouble()
+                // engine note: wide rpm sweep per gear so every upshift is heard as a pitch drop
+                val freq = 64.0 + 225.0 * rp + 4.0 * (g - 1)
+                val engAmp = if (!running) 0.0 else (0.11 + 0.24 * throttle).toDouble()
+                // wind / road noise rises with speed -> you can hear 100 vs 300 kph
+                val wind = if (!running) 0.0 else (0.16 * sf * sf + 0.02 * sf).toDouble()
                 val squeal = if (running) when {
-                    locked || offTrack -> 0.15 + 0.10 * brake
-                    slide > 0.05f -> 0.04 + 0.13 * slide
+                    locked || offTrack -> 0.20 + 0.12 * brake
+                    slide > 0.05f -> 0.05 + 0.16 * slide
                     else -> 0.0
                 } else 0.0
-                val buzz = if (running && kerb) 0.075 else 0.0
+                val buzz = if (running && kerb) 0.08 else 0.0
                 for (i in 0 until samples) {
                     ph1 += 2 * PI * freq / sampleRate
                     if (ph1 > 2 * PI) ph1 -= 2 * PI
                     ph2 += 2 * PI * (freq * 0.5) / sampleRate
                     if (ph2 > 2 * PI) ph2 -= 2 * PI
-                    var s = sin(ph1) * 0.58 + sin(2 * ph1) * 0.26 + sin(3 * ph1 + 0.4) * 0.16 + sin(ph2) * 0.2
+                    var s = sin(ph1) * 0.55 + sin(2 * ph1) * 0.28 + sin(3 * ph1 + 0.4) * 0.18 + sin(ph2) * 0.22
                     s *= engAmp
                     noiseSeed = noiseSeed * 1103515245 + 12345
                     val noise = (((noiseSeed shr 16) and 0x7FFF) / 32767.0) - 0.5
+                    s += noise * wind
                     if (squeal > 0.0) s += noise * squeal * (0.65 + 0.35 * sin(2 * PI * 34.0 * i / sampleRate))
                     if (buzz > 0.0) s += noise * buzz * (0.55 + 0.45 * sin(2 * PI * 78.0 * i / sampleRate))
-                    out[i] = (s.coerceIn(-1.0, 1.0) * 0.5 * Short.MAX_VALUE).toInt().toShort()
+                    out[i] = (s.coerceIn(-1.0, 1.0) * 0.65 * Short.MAX_VALUE).toInt().toShort()
                 }
                 if (!enabled) java.util.Arrays.fill(out, 0)
                 try {

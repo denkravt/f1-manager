@@ -422,18 +422,21 @@ private fun fmtLap(t: Double): String {
 
 private fun fmtDelta(d: Double): String = (if (d >= 0) "+" else "−") + "%.3f".format(abs(d))
 
+private val GEAR_TOPS_KMH = floatArrayOf(78f, 112f, 146f, 180f, 212f, 244f, 276f, 360f)
+
 private fun gearFor(v: Double): Int {
-    val kmh = v * 3.6
-    return when {
-        kmh < 75 -> 1
-        kmh < 125 -> 2
-        kmh < 170 -> 3
-        kmh < 210 -> 4
-        kmh < 250 -> 5
-        kmh < 285 -> 6
-        kmh < 310 -> 7
-        else -> 8
-    }
+    val kmh = (v * 3.6).toFloat()
+    for (i in GEAR_TOPS_KMH.indices) if (kmh < GEAR_TOPS_KMH[i]) return i + 1
+    return 8
+}
+
+/** 0..1 position inside the current gear (a sawtooth: drops on every upshift, like an rpm needle). */
+private fun rpmFrac(v: Double): Float {
+    val kmh = (v * 3.6).toFloat()
+    val g = gearFor(v)
+    val lo = if (g == 1) 0f else GEAR_TOPS_KMH[g - 2]
+    val hi = GEAR_TOPS_KMH[g - 1]
+    return ((kmh - lo) / (hi - lo)).coerceIn(0f, 1f)
 }
 
 private fun ordinal(n: Int): String = when {
@@ -606,13 +609,14 @@ fun PlayScreen(
                 timeSec += dt.toFloat()
                 val kerbAudio = onKerb(geom, viewS.toDouble(), viewLat.toDouble())
                 val shakeTarget = (if (sim.locked) 0.9f else 0f) + (if (sim.offTrack) 0.8f else 0f) +
-                        (if (kerbAudio) 0.35f else 0f) + 0.10f * (viewV / 92f)
+                        (if (kerbAudio) 0.35f else 0f) + 0.14f * (viewV / session.perf.topSpeed.toFloat())
                 shakeAmp += (shakeTarget - shakeAmp) * (1f - kotlin.math.exp(-dt.toFloat() * 8f))
-                val sf = (viewV / 92f).coerceIn(0f, 1f)
+                val sf = (viewV / session.perf.topSpeed.toFloat()).coerceIn(0f, 1f)
                 zoomFrac += (sf - zoomFrac) * (1f - kotlin.math.exp(-dt.toFloat() * 4f))
 
                 // audio follows the rendered state
                 audio.speedFrac = sf
+                audio.rpm = rpmFrac(viewV.toDouble())
                 audio.gear = gearFor(viewV.toDouble())
                 audio.throttle = input.value.coerceAtLeast(0f)
                 audio.brake = (-input.value).coerceAtLeast(0f)
@@ -702,7 +706,7 @@ fun PlayScreen(
     val carY = geom.carPoint(viewSd, viewLatd).second
     val head = viewHead.toDouble()
     val kerbNow = onKerb(geom, viewSd, viewLatd)
-    val speedFrac = (viewVd / 92.0).coerceIn(0.0, 1.0).toFloat()
+    val speedFrac = (viewVd / session.perf.topSpeed).coerceIn(0.0, 1.0).toFloat()
     // travel direction vs the line (gamma) and nose vs travel (yaw): the car visibly points into a
     // slide and rotates with the tail stepping out
     val slip = sim.gamma.coerceIn(-1.0, 1.0)
@@ -735,7 +739,7 @@ fun PlayScreen(
             drawRect(MapVerge.copy(alpha = 0.35f), topLeft = Offset.Zero, size = Size(w, h))
 
             // speed-sensitive zoom: wide at top speed so braking zones come into view, tighter at low speed
-            val camScale = w / (56f + 12f * zoomFrac)   // 6.43 -> 5.29 dp per metre (wide, readable road)
+            val camScale = w / (54f + 20f * zoomFrac)   // 6.7 -> 4.9 dp per metre: the camera visibly pulls back with speed
             // smooth low-frequency rumble: kerbs, locked wheels, off-track grass, faint high-speed buzz
             val shake = shakeAmp.dp.toPx()
             val fx = w * 0.42f + sin(timeSec * 34f) * shake
@@ -843,19 +847,20 @@ fun PlayScreen(
                     drawCircle(MapRunoff.copy(alpha = a), radius = carW * (0.25f + ph * 0.9f), center = Offset(bx, by))
                 }
             }
-            // speed streaks rushing past at the screen edges
-            if (speedFrac > 0.28f) {
-                val k = ((speedFrac - 0.28f) / 0.72f).coerceIn(0f, 1f)
-                for (i in 0 until 20) {
-                    val lane = ((i * 37) % 29) / 100f
+            // speed streaks rushing past the screen edges (grow with speed -> 300 kph reads fast)
+            if (speedFrac > 0.22f) {
+                val k = ((speedFrac - 0.22f) / 0.78f).coerceIn(0f, 1f)
+                val n = (14 + (16 * k).toInt())
+                for (i in 0 until n) {
+                    val lane = ((i * 37) % 31) / 100f
                     val px = if (i % 2 == 0) lane * w else w - lane * w
-                    val phase = ((i * 0.37f) + t * (0.02f + 0.04f * k)) % 1f
-                    val y = phase * (h + 180f) - 90f
-                    val len = (30f + 110f * k) * density
+                    val phase = ((i * 0.37f) + t * (0.05f + 0.11f * k)) % 1f
+                    val y = phase * (h + 260f) - 130f
+                    val len = (36f + 170f * k) * density
                     drawLine(
-                        Color.White.copy(alpha = 0.09f + 0.20f * k),
+                        Color.White.copy(alpha = 0.10f + 0.30f * k),
                         Offset(px, y), Offset(px, y + len),
-                        strokeWidth = (1.8f + 1.8f * k) * density, cap = StrokeCap.Round
+                        strokeWidth = (1.9f + 2.4f * k) * density, cap = StrokeCap.Round
                     )
                 }
             }
@@ -1485,7 +1490,7 @@ private fun DriverCard(
     }
 
     Column(
-        modifier.width(156.dp)
+        modifier.width(172.dp)
             .clip(RoundedCornerShape(18.dp)).background(HudBg)
             .border(1.dp, Hairline, RoundedCornerShape(18.dp))
             .padding(horizontal = 11.dp, vertical = 9.dp)
@@ -1499,7 +1504,7 @@ private fun DriverCard(
         }
         VSpace(4.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(ordinal(gear), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+            Text(ordinal(gear), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
             HSpace(4.dp)
             Text("gear", fontSize = 9.sp, color = HudSoft, modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.weight(1f))
@@ -1514,9 +1519,21 @@ private fun DriverCard(
         }
         VSpace(2.dp)
         Row(verticalAlignment = Alignment.Bottom) {
-            Text("%.0f".format(speedV * 3.6), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
-            HSpace(4.dp)
-            Text("kph", fontSize = 10.sp, color = HudSoft, modifier = Modifier.padding(bottom = 6.dp))
+            Text("%.0f".format(speedV * 3.6), fontSize = 38.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+            Column(Modifier.padding(bottom = 4.dp)) {
+                Text("kph", fontSize = 11.sp, color = HudSoft)
+                // live acceleration / braking arrow (real dv/dt, not just the slider position)
+                val a = sim.accelValue
+                Text(
+                    when {
+                        a > 2.0 -> "▲"
+                        a < -2.0 -> "▼"
+                        else -> " "
+                    },
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    color = if (a > 0.0) HudGreen else HudRed
+                )
+            }
             Spacer(Modifier.weight(1f))
             val pct = (kotlin.math.abs(inputValue) * 100).toInt()
             when {

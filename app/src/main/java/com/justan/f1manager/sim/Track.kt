@@ -276,12 +276,16 @@ object ReferenceDriver {
             val vc = if (k > 1e-5) sqrt(grip * 0.94 / k) else perf.topSpeed
             profile[i] = min(vc, perf.topSpeed)
         }
-        val brakeEff = perf.brake * 0.74
+        // braking is speed dependent (stronger at high speed), so solve the braking distance
+        // with the brake curve evaluated at the average speed of each step
+        val bf = 0.74
         repeat(2) {
             for (pass in 0 until g.n) {
                 val i = g.n - 1 - pass
                 val next = profile[(i + 1) % g.n]
-                val allow = sqrt(next * next + 2 * brakeEff * g.ds)
+                var allow = sqrt(next * next + 2 * bf * perf.brakeAt(next) * g.ds)
+                repeat(3) { allow = sqrt(next * next + 2 * bf * perf.brakeAt(0.5 * (allow + next)) * g.ds) }
+                if (allow > perf.topSpeed) allow = perf.topSpeed
                 if (allow < profile[i]) profile[i] = allow
             }
         }
@@ -311,7 +315,6 @@ object ReferenceDriver {
     fun handoverSpeed(track: Track, perf: CarPerf, reaction: Double = 0.5, brakeFactor: Double = 0.66): Double {
         val g = track.geom
         val prof = speedProfile(track, perf)
-        val brake = perf.brake * brakeFactor
         val horizon = 420.0
         fun feasible(v0: Double): Boolean {
             var d = 0.0
@@ -320,7 +323,8 @@ object ReferenceDriver {
                 d += g.ds
                 val lim = prof[k % g.n]
                 if (v0 > lim) {
-                    val need = v0 * reaction + (v0 * v0 - lim * lim) / (2 * brake)
+                    val braking = brakeFactor * perf.brakeAt(0.5 * (v0 + lim))
+                    val need = v0 * reaction + (v0 * v0 - lim * lim) / (2 * braking)
                     if (need > d) return false
                 }
                 k++

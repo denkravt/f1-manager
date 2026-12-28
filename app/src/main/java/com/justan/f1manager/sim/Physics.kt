@@ -4,6 +4,7 @@ import com.justan.f1manager.data.GameData
 import com.justan.f1manager.data.UpgradeCat
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -11,7 +12,13 @@ import kotlin.math.pow
 import kotlin.math.sign
 import kotlin.math.sin
 
-/** Car performance envelope. All values in SI units (m/s, m/s^2). */
+/**
+ * Car performance envelope. All values in SI units (m/s, m/s^2).
+ * Longitudinal curves are fitted to Lap Rat (measured from its gameplay clips):
+ *  - acceleration ~11-12 m/s^2 around 150-220 kph, fading out towards ~340 kph
+ *  - braking is downforce-heavy: ~47 m/s^2 at 320 kph, ~25 m/s^2 at 110 kph
+ *  - coasting barely slows the car (~0.5 m/s^2 at 320 kph)
+ */
 data class CarPerf(
     val topSpeed: Double,
     val accel: Double,
@@ -20,9 +27,21 @@ data class CarPerf(
 ) {
     fun scaled(f: Double): CarPerf = CarPerf(topSpeed * f, accel * f, brake * f, grip * f)
 
+    /** Throttle acceleration (m/s^2) at speed v: strong low/mid range, nothing left at [topSpeed]. */
+    fun accelAt(v: Double): Double {
+        val r = (v / topSpeed).coerceIn(0.0, 1.0)
+        return accel * (1.0 - r * r * r).coerceAtLeast(0.0)
+    }
+
+    /** Brake deceleration (m/s^2) at speed v: much stronger at high speed (downforce, Lap Rat). */
+    fun brakeAt(v: Double): Double = brake * (0.54 + 0.0142 * v)
+
+    /** Coasting drag (m/s^2). */
+    fun dragAt(v: Double): Double = 0.18 + 0.00004 * v * v
+
     companion object {
-        // Reference (ideal, aero-neutral) 2026 car
-        val BASE = CarPerf(topSpeed = 92.0, accel = 24.0, brake = 42.0, grip = 37.0)
+        // Reference (ideal, aero-neutral) 2026 car: ~345 kph top speed
+        val BASE = CarPerf(topSpeed = 96.0, accel = 13.5, brake = 26.0, grip = 37.0)
     }
 }
 
@@ -74,6 +93,8 @@ class CarSim(val track: Track, val perf: CarPerf) {
     var pendingCrash: Boolean = false
     var pendingSpinEvent: Boolean = false
     var pendingOffTrackNow: Boolean = false
+    /** Current longitudinal acceleration (m/s^2, + accelerating, - braking) for HUD feedback. */
+    var accelValue: Double = 0.0
 
     /** Direction the car is actually travelling vs the racing-line tangent (rad, + = right). */
     var gamma: Double = 0.0
@@ -118,10 +139,14 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val lowGear = (1.0 - v / (perf.topSpeed * 0.86)).coerceIn(0.0, 1.0)
 
         // ---- traction: wheelspin and brake-while-turning take grip off the rear axle --------------
-        val ws = ((throttle - 0.82) / 0.18).coerceIn(0.0, 1.0) * (lowGear * 2.0).coerceIn(0.0, 1.0)
-        wheelspin = ws > 0.10
+        // (straight-line full throttle simply accelerates - wheelspin only lights up when the
+        //  tyres are also being asked to turn, like Lap Rat)
         val kHere = geom.lineCurvAt(s)
         val turning = abs(yaw) > 0.04 || abs(kHere) > 0.002
+        val cornering = abs(yaw) > 0.03 || abs(kHere) > 0.004 || abs(gamma) > 0.03
+        val wsRaw = ((throttle - 0.82) / 0.18).coerceIn(0.0, 1.0) * (lowGear * 2.0).coerceIn(0.0, 1.0)
+        val ws = if (cornering) wsRaw else 0.0
+        wheelspin = ws > 0.10
         val brakeOver = ((brake - 0.70) / 0.30).coerceIn(0.0, 1.0) * (if (turning && v > 14.0 && !off) 1.0 else 0.0)
 
         // path tracking: feed-forward the line's own curvature just ahead, plus a damped lateral /
@@ -189,22 +214,24 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
         sliding = (locked && v > 8.0) || abs(yaw) > 0.10 || (wheelspin && abs(yaw) > 0.05)
 
-        // ---- longitudinal --------------------------------------------------------------------------
+        // ---- longitudinal (Lap Rat curves: see CarPerf.accelAt / brakeAt / dragAt) ----------------
         var accel = 0.0
         if (throttle > 0.0 && v < perf.topSpeed) {
-            val r = v / perf.topSpeed
-            accel += throttle * perf.accel * (1.0 - 0.58 * r * r)
+            accel += throttle * perf.accelAt(v)
         }
         if (brake > 0.0) {
-            accel -= brake * perf.brake * (if (locked) 0.55 else 1.0)
+            // locked fronts still slow the car hard (it's the steering that's gone), slightly
+            // worse than threshold braking (unlocked 80% brake)
+            accel -= brake * perf.brakeAt(v) * (if (locked) 0.68 else 1.0)
         }
-        // drag + rolling resistance, more on grass
-        accel -= 0.5 + 0.00025 * v * v
+        // coasting drag + rolling resistance, more on grass
+        accel -= perf.dragAt(v)
         if (abs(yaw) > 0.12) accel -= (abs(yaw) - 0.12) * 2.2   // sideways tyres drag hard
         if (locked) accel -= 1.5                                 // flat-spotted tyres
         if (off) accel -= 8.5 + 0.0030 * v * v
         if (wheelspin && accel > 0.0) accel *= 0.72              // spinning rears, less drive
         if (spinning) accel -= 2.0
+        accelValue = if (v <= 0.0) 0.0 else accel
         v = (v + accel * dt).coerceIn(0.0, perf.topSpeed)
 
         // ---- move: travel direction is gamma, slip angle is yaw -------------------------------------
@@ -359,23 +386,17 @@ class HotLapSession(
         val cap = ReferenceDriver.handoverSpeed(track, perf)
         approachProfile = prof
         approachCap = cap
-        // walk backwards from the line along the capped profile until we have ~3 s of countdown
-        var acc = 0.0
-        var steps = 0
-        var idx = n - 1
-        while (acc < 3.0 && steps < n / 3) {
-            val vv = min(prof[idx], cap).coerceAtLeast(14.0)
-            acc += g.ds / vv
-            steps++
-            idx = (idx - 1 + n) % n
-        }
-        val startS = (n - steps % n) * g.ds % g.totalLen
+        // start a fixed distance behind the line (~2.6 s at the handover speed) so the approach
+        // time stays short and predictable whatever the track's acceleration zone looks like
+        val dist = cap * 2.6
+        val steps = ceil(dist / g.ds).toInt().coerceIn(6, n / 2)
+        val startS = ((n - steps) % n) * g.ds
         sim.reset()
         sim.s = startS
-        sim.v = min(prof[g.idxAt(startS)], cap).coerceAtLeast(14.0)
-        approachDuration = acc
+        sim.v = min(prof[g.idxAt(startS)], cap).coerceAtLeast(20.0).coerceAtMost(cap)
+        approachDuration = dist / max(cap * 0.7, 15.0)
         approachElapsed = 0.0
-        approachTimeLeft = acc
+        approachTimeLeft = approachDuration
         approaching = true
         started = false
         lapClock = 0.0

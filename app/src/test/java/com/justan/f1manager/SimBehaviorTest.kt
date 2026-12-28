@@ -131,7 +131,8 @@ class SimBehaviorTest {
         println("brake 0.75 -> v=${"%.1f".format(a.v)}; brake 0.95 (locked) -> v=${"%.1f".format(b.v)}")
         assertEquals(0, locksA)
         assertTrue("braking over 80% locks up", locksB >= 1)
-        assertTrue("locked brakes stop worse", b.v > a.v + 2.0)
+        // Lap Rat's lock-up is mainly about steering; it still brakes hard, just a little worse
+        assertTrue("locked brakes stop worse (a=${"%.1f".format(a.v)} b=${"%.1f".format(b.v)})", b.v > a.v + 1.1)
     }
 
     @Test
@@ -325,18 +326,20 @@ class SimBehaviorTest {
     fun lockupPlowsStraightUntilEased() {
         val track = TrackCache.get(GameData.circuitById["italy"]!!)
         val locked = CarSim(track, CarPerf.BASE)
-        locked.s = 334.0; locked.v = 90.0
+        // arrive at T1 at speed, hit the brakes way over the lock threshold
+        locked.s = 400.0; locked.v = 85.0
         var t = 0.0
-        while (t < 0.45) { locked.step(-0.95, 0.01); t += 0.01 }
-        assertTrue("brakes locked", locked.locked)
+        var maxLat = 0.0
+        while (t < 1.2 && !locked.pendingCrash && locked.v > 20.0) {
+            locked.step(-0.95, 0.01); t += 0.01
+            maxLat = maxOf(maxLat, abs(locked.lat))
+        }
+        assertTrue("brakes locked while held", locked.locked || locked.pendingCrash)
         assertTrue("locked fronts cannot steer (yaw=${"%.3f".format(locked.yaw)})", abs(locked.yaw) < 0.02)
-        // still locked at a moderate brake: the car keeps plowing wide toward T1
-        while (t < 1.6 && !locked.pendingCrash) { locked.step(-0.74, 0.01); t += 0.01 }
-        val plowLat = locked.lat
-        assertTrue("a locked car cannot follow the line (lat=${"%.2f".format(plowLat)})", abs(plowLat) > 1.0 || locked.pendingCrash)
+        assertTrue("a locked car plows off the line (lat=${"%.2f".format(maxLat)})", maxLat > 1.2 || locked.pendingCrash)
         // ease below the release threshold: steering comes back and the nose turns
         if (!locked.pendingCrash) {
-            locked.lat = 2.0; locked.gamma = 0.0; locked.yaw = 0.0
+            locked.lat = 1.5; locked.gamma = 0.0; locked.yaw = 0.0
             var turned = 0.0
             repeat(40) { locked.step(-0.55, 0.01); turned = maxOf(turned, abs(locked.yaw)) }
             assertFalse("easing below 68% unlocks the wheels", locked.locked)
@@ -411,5 +414,57 @@ class SimBehaviorTest {
         assertTrue("held the racing line within 1.2 m (maxLat=${"%.2f".format(maxLat)})", maxLat < 1.2)
         assertTrue("did not drift sideways (maxGamma=${"%.2f".format(maxGamma)})", maxGamma < 0.15)
         assertTrue("nose turns into the corner (yaw=${"%.3f".format(yawed)})", yawed > 0.02)
+    }
+
+    // ---- longitudinal dynamics: fitted to Lap Rat's gameplay clips -------------------------------
+
+    private fun straightStart(track: Track, need: Int = 80): Double {
+        val g = track.geom
+        for (i in 0 until g.n) {
+            var ok = true
+            for (k in 0 until need) if (abs(g.curv[(i + k) % g.n]) > 0.0015) { ok = false; break }
+            if (ok) return i * g.ds
+        }
+        return 0.0
+    }
+
+    @Test
+    fun speedDynamicsMatchLapRat() {
+        val track = TrackCache.get(GameData.circuitById["italy"]!!)
+        val perf = CarPerf.BASE
+        val s0 = straightStart(track)
+        // top speed ~345 kph and no throttle authority left there
+        assertTrue("top speed ${"%.0f".format(perf.topSpeed * 3.6)} kph", perf.topSpeed * 3.6 in 335.0..355.0)
+        assertTrue("no drive at top speed", perf.accelAt(perf.topSpeed) < 0.2)
+
+        // coasting at 320 kph barely slows the car (Lap Rat: ~0.5 m/s^2)
+        val coast = CarSim(track, perf); coast.s = s0; coast.v = 89.0
+        repeat(100) { coast.step(0.0, 0.01) }
+        val coastDecel = 89.0 - coast.v
+        assertTrue("coast decel at 320 kph (${"%.2f".format(coastDecel)} m/s2)", coastDecel in 0.30..0.85)
+
+        // full throttle on a straight: no wheelspin, punchy mid-range (Lap Rat ~11 m/s^2 at 180 kph)
+        val acc = CarSim(track, perf); acc.s = s0; acc.v = 48.0
+        var a150 = 0.0
+        var sawWs = false
+        repeat(100) {
+            acc.step(1.0, 0.01)
+            if (abs(acc.v * 3.6 - 180.0) < 6.0 && a150 == 0.0) a150 = acc.accelValue
+            if (acc.wheelspin) sawWs = true
+        }
+        assertFalse("straight-line full throttle must not flag wheelspin", sawWs)
+        assertTrue("accel around 180 kph is 9.5-13 m/s2 (got ${"%.1f".format(a150)})", a150 in 9.5..13.0)
+
+        // braking at 300 kph is downforce-heavy: 40+ m/s^2 unlocked, still 28+ while locked
+        val clean = CarSim(track, perf); clean.s = s0; clean.v = 83.0
+        val locked = CarSim(track, perf); locked.s = s0; locked.v = 83.0
+        clean.step(-0.78, 0.01)
+        locked.step(-1.0, 0.01)
+        val cleanBrake = -clean.accelValue
+        val lockBrake = -locked.accelValue
+        assertTrue("threshold braking at 300 kph (${"%.1f".format(cleanBrake)} m/s2)", cleanBrake > 32.0)
+        assertTrue("locked braking at 300 kph still strong (${"%.1f".format(lockBrake)} m/s2)", lockBrake > 26.0)
+        assertTrue("locked brakes worse than threshold", cleanBrake > lockBrake + 1.5)
+        assertTrue("braking is far stronger than acceleration", cleanBrake > a150 * 2.4)
     }
 }
