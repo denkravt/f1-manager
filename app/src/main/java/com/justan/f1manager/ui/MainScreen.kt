@@ -141,11 +141,13 @@ private fun HomeTab(c: GameController, s: CareerState) {
                     }
                 }
                 VSpace(12.dp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatChip("Circuit length", "%.3f km".format(circuit.lengthKm))
-                    StatChip("Laps in game", "5")
-                    StatChip("Your grid", if (s.qualiDone) "P${s.gridPos}" else "—")
+                StatRow {
+                    StatCell("Circuit length", "%.3f km".format(circuit.lengthKm))
+                    StatCell("Laps in game", "5")
+                    StatCell("Your grid", if (s.qualiDone) "P${s.gridPos}" else "—")
                 }
+                VSpace(14.dp)
+                NextStepBlock(c, s)
                 VSpace(10.dp)
                 Text(
                     "View full 2026 calendar →",
@@ -242,6 +244,60 @@ private fun SeasonSummaryCard(c: GameController, s: CareerState) {
 }
 
 @Composable
+private fun NextStepBlock(c: GameController, s: CareerState) {
+    val order = s.orderFor(s.round)
+    Column(Modifier.fillMaxWidth()) {
+        Label("Your next step", color = Ink, size = 10)
+        VSpace(6.dp)
+        when {
+            order == null -> {
+                Text(
+                    "Set the team's transport and travel for ${GameData.rounds[s.round].circuit.city}, then the weekend opens up.",
+                    fontSize = 12.sp, color = InkSoft, lineHeight = 17.sp
+                )
+                VSpace(8.dp)
+                PrimaryButton("Arrange logistics →", modifier = Modifier.fillMaxWidth()) { c.tab = 2 }
+            }
+            !s.qualiDone && !s.practiceDone -> {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton("Start practice", modifier = Modifier.weight(1f)) {
+                        c.startCareerSession(SessionMode.PRACTICE)
+                    }
+                    GhostButton("Skip to qualifying", modifier = Modifier.weight(1f), height = 52.dp) {
+                        c.startCareerSession(SessionMode.QUALIFYING)
+                    }
+                }
+                VSpace(4.dp)
+                Text(
+                    "Practice is optional (5:00, 1 dev point per lap). Qualifying is next either way.",
+                    fontSize = 11.sp, color = InkSoft
+                )
+            }
+            !s.qualiDone -> {
+                Text(
+                    "Practice done (best ${HotLapSession.formatLap(s.practiceBest)}, +${s.practiceLapsDone} pts). Best of 3 hot laps sets your grid.",
+                    fontSize = 12.sp, color = InkSoft, lineHeight = 17.sp
+                )
+                VSpace(8.dp)
+                PrimaryButton("Start qualifying", modifier = Modifier.fillMaxWidth()) {
+                    c.startCareerSession(SessionMode.QUALIFYING)
+                }
+            }
+            else -> {
+                Text(
+                    "You start P${s.gridPos}. Five laps, points for the top 10.",
+                    fontSize = 12.sp, color = InkSoft
+                )
+                VSpace(8.dp)
+                PrimaryButton("Start race", modifier = Modifier.fillMaxWidth()) {
+                    c.startCareerSession(SessionMode.RACE)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun FinancesCard(s: CareerState) {
     SoftCard(Modifier.fillMaxWidth(), padding = 16.dp) {
         Column {
@@ -256,10 +312,10 @@ private fun FinancesCard(s: CareerState) {
                 color = if (s.costCapSpent / GameData.COST_CAP_M > 0.97) Wine else Forest
             )
             VSpace(8.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatChip("Spent", money(s.costCapSpent))
-                StatChip("Ops reserved", money(s.remainingOpsCost()))
-                StatChip("Dev room", money(s.devBudgetAvailable()), valueColor = if (s.devBudgetAvailable() <= 0) Wine else Forest)
+            StatRow {
+                StatCell("Spent", money(s.costCapSpent))
+                StatCell("Ops reserved", money(s.remainingOpsCost()))
+                StatCell("Dev room", money(s.devBudgetAvailable()), valueColor = if (s.devBudgetAvailable() <= 0) Wine else Forest)
             }
             VSpace(12.dp)
             Row(verticalAlignment = Alignment.Bottom) {
@@ -270,10 +326,10 @@ private fun FinancesCard(s: CareerState) {
             VSpace(6.dp)
             Meter((s.logisticsSpent / s.logisticsBudget()).toFloat(), color = Amber)
             VSpace(8.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatChip("Logistics left", money(s.logisticsRemaining()), valueColor = if (s.logisticsRemaining() < 0) Wine else Ink)
-                StatChip("Staff fatigue", "${s.fatigue}", valueColor = fatigueColor(s.fatigue))
-                StatChip("Pace effect", if (CareerSim.fatiguePenalty(s) == 0.0) "None" else "+%.3fs".format(CareerSim.fatiguePenalty(s)))
+            StatRow {
+                StatCell("Logistics left", money(s.logisticsRemaining()), valueColor = if (s.logisticsRemaining() < 0) Wine else Ink)
+                StatCell("Staff fatigue", "${s.fatigue}", valueColor = fatigueColor(s.fatigue))
+                StatCell("Pace effect", if (CareerSim.fatiguePenalty(s) == 0.0) "None" else "+%.3fs".format(CareerSim.fatiguePenalty(s)))
             }
         }
     }
@@ -382,10 +438,10 @@ private fun UpgradesTab(c: GameController, s: CareerState) {
         CareerHeader(c, s, "Car development", "Spend dev points and cost-cap room on upgrades")
         SoftCard(Modifier.fillMaxWidth(), padding = 16.dp) {
             Column {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatChip("Dev points", "${s.devPoints}", valueColor = Forest)
-                    StatChip("Dev budget room", money(s.devBudgetAvailable()), valueColor = if (s.devBudgetAvailable() <= 0) Wine else Forest)
-                    StatChip("Installed", "${s.upgrades.size}/24")
+                StatRow {
+                    StatCell("Dev points", "${s.devPoints}", valueColor = Forest)
+                    StatCell("Dev budget room", money(s.devBudgetAvailable()), valueColor = if (s.devBudgetAvailable() <= 0) Wine else Forest)
+                    StatCell("Installed", "${s.upgrades.size}/24")
                 }
                 VSpace(12.dp)
                 val rating = CareerSim.carRating(s)
@@ -404,9 +460,29 @@ private fun UpgradesTab(c: GameController, s: CareerState) {
             }
         }
         VSpace(12.dp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UpgradeCat.values().forEach { k ->
-                Chip("${k.icon} ${k.label}", cat == k) { cat = k; msg = null }
+                val active = cat == k
+                val shape = RoundedCornerShape(14.dp)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(shape)
+                        .background(if (active) Forest else CardBg)
+                        .border(1.dp, if (active) Forest else Hairline, shape)
+                        .clickable { cat = k; msg = null }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        k.short,
+                        color = if (active) Color(0xFFFFFBF2) else Ink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
         if (msg != null) {
@@ -496,12 +572,14 @@ private fun LogisticsTab(c: GameController, s: CareerState) {
     var travelId by remember(roundIdx) { mutableStateOf(existing?.travelId ?: "premium") }
     var hotelId by remember(roundIdx) { mutableStateOf(existing?.hotelId ?: "4star") }
     var message by remember(roundIdx) { mutableStateOf<String?>(null) }
+    var editing by remember(roundIdx) { mutableStateOf(existing == null) }
     var version by remember { mutableIntStateOf(0) }
     val unused = version
 
     val total = CareerSim.orderCost(roundIdx, freightId, travelId, hotelId)
     val oldCost = existing?.costM ?: 0.0
     val remainingAfter = s.logisticsRemaining() + oldCost - total
+    val showSummary = existing != null && !locked && !editing
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -525,7 +603,7 @@ private fun LogisticsTab(c: GameController, s: CareerState) {
                     }
                     VSpace(12.dp)
                     Row(verticalAlignment = Alignment.Bottom) {
-                        Label("Logistics budget")
+                        Label("Logistics spent · season")
                         Spacer(Modifier.weight(1f))
                         Mono("${money(s.logisticsSpent)} / ${money(s.logisticsBudget())}", size = 12, weight = FontWeight.Bold)
                     }
@@ -543,6 +621,9 @@ private fun LogisticsTab(c: GameController, s: CareerState) {
                 }
             }
 
+            if (showSummary) {
+                ConfirmedOrderCard(existing!!)
+            } else {
             SectionHeader("Freight · the cars and garage")
             freightAvail.forEach { (f, reason) ->
                 val selected = freightId == f.id
@@ -602,33 +683,112 @@ private fun LogisticsTab(c: GameController, s: CareerState) {
                 VSpace(10.dp)
                 Text(message!!, fontSize = 12.sp, color = if (message!!.contains("confirmed")) Forest else Wine, fontWeight = FontWeight.Medium)
             }
+            } // end editing branch
             Spacer(Modifier.height(16.dp))
         }
         // sticky footer
         Column(Modifier.background(CardBg).padding(horizontal = 16.dp, vertical = 12.dp)) {
             DividerLine()
             VSpace(10.dp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Label("This weekend's logistics")
-                    Mono("${money(total)} · ${if (remainingAfter >= 0) "left ${money(remainingAfter)}" else "over by ${money(-remainingAfter)}"}", size = 12, color = if (remainingAfter >= 0) Ink else Wine, weight = FontWeight.Bold)
-                }
-                HSpace(10.dp)
-                PrimaryButton(
-                    if (existing == null) "Confirm order" else "Update order",
-                    modifier = Modifier.width(150.dp),
-                    enabled = !locked && remainingAfter >= -1e-6,
-                    onClick = {
-                        val err = CareerSim.confirmLogistics(s, roundIdx, freightId, travelId, hotelId)
-                        if (err == null) {
-                            c.persistCareer(); version++; message = "Logistics confirmed ✓"
-                        } else {
-                            message = err
+            when {
+                showSummary -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Label("Logistics confirmed", color = Forest)
+                            Mono("Order ${money(existing!!.costM)} · season left ${money(s.logisticsRemaining())}", size = 12, weight = FontWeight.Bold)
                         }
+                        HSpace(10.dp)
+                        Text(
+                            "Change order",
+                            fontSize = 12.sp, color = Forest, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { editing = true; message = null }.padding(horizontal = 4.dp, vertical = 8.dp)
+                        )
                     }
-                )
+                    VSpace(8.dp)
+                    PrimaryButton("Go to race weekend →", modifier = Modifier.fillMaxWidth()) { c.tab = 0 }
+                }
+                locked -> {
+                    Text("Weekend underway — the order is locked in.", fontSize = 12.sp, color = InkSoft)
+                    VSpace(8.dp)
+                    PrimaryButton("Go to race weekend →", modifier = Modifier.fillMaxWidth()) { c.tab = 0 }
+                }
+                else -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Label("This weekend's logistics")
+                            Mono("${money(total)} · ${if (remainingAfter >= 0) "left ${money(remainingAfter)}" else "over by ${money(-remainingAfter)}"}", size = 12, color = if (remainingAfter >= 0) Ink else Wine, weight = FontWeight.Bold)
+                        }
+                        HSpace(10.dp)
+                        PrimaryButton(
+                            if (existing == null) "Confirm order" else "Update order",
+                            modifier = Modifier.width(150.dp),
+                            enabled = remainingAfter >= -1e-6,
+                            onClick = {
+                                val err = CareerSim.confirmLogistics(s, roundIdx, freightId, travelId, hotelId)
+                                if (err == null) {
+                                    c.persistCareer(); version++; editing = false; message = "Logistics confirmed ✓"
+                                } else {
+                                    message = err
+                                }
+                            }
+                        )
+                    }
+                    if (existing != null) {
+                        VSpace(4.dp)
+                        Text(
+                            "Cancel",
+                            fontSize = 12.sp, color = InkSoft, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { editing = false; message = null }.padding(vertical = 4.dp)
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ConfirmedOrderCard(order: LogisticsOrder) {
+    val freight = GameData.freightOptions.first { it.id == order.freightId }
+    val travel = CareerSim.travelOption(order.travelId)
+    val hotel = CareerSim.hotelOption(order.hotelId)
+    val round = GameData.rounds.getOrNull(order.round)
+    SoftCard(Modifier.fillMaxWidth(), padding = 16.dp) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Tag("Confirmed ✓", color = Forest)
+                Spacer(Modifier.weight(1f))
+                Mono(money(order.costM), size = 15, weight = FontWeight.Bold)
+            }
+            VSpace(10.dp)
+            OrderLine(freight.icon, "Freight", freight.name, money(GameData.freightCostFor(order.round, order.freightId)))
+            OrderLine(travel.icon, "Staff travel", travel.name, money(travel.costM))
+            OrderLine(hotel.icon, "Hotel", hotel.name, money(hotel.costM))
+            VSpace(8.dp)
+            DividerLine()
+            VSpace(10.dp)
+            Text(
+                "Order confirmed" + (if (round != null) " for the ${round.circuit.gpName}" else "") +
+                        ". Next: run the race weekend — practice is optional, qualifying sets your grid, then the race. You can still change it until the weekend starts.",
+                fontSize = 12.sp, color = InkSoft, lineHeight = 17.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun OrderLine(icon: String, label: String, value: String, cost: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(CreamDark),
+            contentAlignment = Alignment.Center
+        ) { Text(icon, fontSize = 16.sp) }
+        HSpace(10.dp)
+        Column(Modifier.weight(1f)) {
+            Label(label, size = 9)
+            Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        }
+        Mono(cost, size = 12, color = InkSoft)
     }
 }
 

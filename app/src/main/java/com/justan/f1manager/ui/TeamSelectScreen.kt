@@ -95,13 +95,13 @@ fun TeamSelectScreen(c: GameController) {
                             }
                         }
                         VSpace(14.dp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatChip("2026 points", "${selectedTeam.points2026}")
-                            StatChip(
+                        StatRow {
+                            StatCell("2026 points", "${selectedTeam.points2026}")
+                            StatCell(
                                 "Pace vs. reference",
                                 if (selectedTeam.paceDelta == 0.0) "Reference" else "+%.2fs/lap".format(selectedTeam.paceDelta)
                             )
-                            StatChip("R&D packages", "${selectedTeam.npcUpgradeCount}")
+                            StatCell("R&D packages", "${selectedTeam.npcUpgradeCount}")
                         }
                         VSpace(10.dp)
                         Text(

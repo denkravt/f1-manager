@@ -55,7 +55,12 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.0.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.0.1-debug.apk`.
+
+## Changelog
+
+- **1.0.1** — Most-wanted next action on the home Next Grand Prix card (arrange logistics / start practice / skip to qualifying / start qualifying / start race). Logistics now shows a confirmed-order summary with a clear "Go to race weekend →" button and a "Change order" option instead of leaving you on an "Update order" form. Equal-width KPI tiles and upgrade category tabs so the third tile and "Efficiency" label no longer squish or wrap.
+- **1.0.0** — First release: 2026 grid and calendar, career and Live Season modes, Lap Rat-style hot-lap driving, logistics, upgrades and $215M cost cap.
 
 ## Project layout
 

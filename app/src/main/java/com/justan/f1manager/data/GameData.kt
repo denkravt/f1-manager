@@ -54,10 +54,10 @@ data class Round(
     }
 }
 
-enum class UpgradeCat(val label: String, val icon: String) {
-    POWER("Power", "⚡"),
-    AERO("Aerodynamics", "◈"),
-    EFFICIENCY("Efficiency", "◎")
+enum class UpgradeCat(val label: String, val short: String, val icon: String) {
+    POWER("Power", "Power", "⚡"),
+    AERO("Aerodynamics", "Aero", "◈"),
+    EFFICIENCY("Efficiency", "Efficiency", "◎")
 }
 
 data class Upgrade(
