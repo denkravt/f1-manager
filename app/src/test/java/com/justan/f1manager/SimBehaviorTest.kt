@@ -303,4 +303,113 @@ class SimBehaviorTest {
         assertFalse(session.crashed)
         assertTrue("next attempt starts flying", session.sim.v > 30.0)
     }
+
+    // ---- driving feel: real lock-up, wheelspin, fishtail and spin (Lap Rat mechanics) -------------
+
+    /** Drive the reference line until the first corner exit where the reference driver feeds throttle. */
+    private fun driveToCornerExit(sim: CarSim, track: Track): Boolean {
+        val profile = ReferenceDriver.speedProfile(track, sim.perf)
+        val g = track.geom
+        var t = 0.0
+        while (t < 120.0) {
+            val inp = ReferenceDriver.control(track, profile, sim.s, sim.v)
+            val inCorner = abs(g.lineCurvAt(sim.s)) > 0.012 && sim.v in 22.0..62.0
+            if (inCorner && abs(sim.yaw) > 0.02 && inp > 0.45 && sim.yaw * g.lineCurvAt(sim.s) > 0) return true
+            sim.step(inp, 0.01); t += 0.01
+            if (sim.pendingCrash || sim.lapCrossed) return false
+        }
+        return false
+    }
+
+    @Test
+    fun lockupPlowsStraightUntilEased() {
+        val track = TrackCache.get(GameData.circuitById["italy"]!!)
+        val locked = CarSim(track, CarPerf.BASE)
+        locked.s = 334.0; locked.v = 90.0
+        var t = 0.0
+        while (t < 0.45) { locked.step(-0.95, 0.01); t += 0.01 }
+        assertTrue("brakes locked", locked.locked)
+        assertTrue("locked fronts cannot steer (yaw=${"%.3f".format(locked.yaw)})", abs(locked.yaw) < 0.02)
+        // still locked at a moderate brake: the car keeps plowing wide toward T1
+        while (t < 1.6 && !locked.pendingCrash) { locked.step(-0.74, 0.01); t += 0.01 }
+        val plowLat = locked.lat
+        assertTrue("a locked car cannot follow the line (lat=${"%.2f".format(plowLat)})", abs(plowLat) > 1.0 || locked.pendingCrash)
+        // ease below the release threshold: steering comes back and the nose turns
+        if (!locked.pendingCrash) {
+            locked.lat = 2.0; locked.gamma = 0.0; locked.yaw = 0.0
+            var turned = 0.0
+            repeat(40) { locked.step(-0.55, 0.01); turned = maxOf(turned, abs(locked.yaw)) }
+            assertFalse("easing below 68% unlocks the wheels", locked.locked)
+            assertTrue("easing off restores steering (yaw=${"%.3f".format(turned)})", turned > 0.02)
+        }
+    }
+
+    @Test
+    fun wheelspinFishtailsAndLiftingOffCatchesIt() {
+        val track = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val sim = CarSim(track, CarPerf.BASE)
+        sim.v = ReferenceDriver.speedProfile(track, CarPerf.BASE)[0]
+        assertTrue("reached a corner exit", driveToCornerExit(sim, track))
+        var maxYaw = 0.0
+        var sawWheelspin = false
+        var spun = false
+        var t = 0.0
+        while (t < 0.35) {
+            sim.step(1.0, 0.01); t += 0.01
+            maxYaw = maxOf(maxYaw, abs(sim.yaw))
+            if (sim.wheelspin) sawWheelspin = true
+            if (sim.pendingSpinEvent) spun = true
+        }
+        assertTrue("full throttle lights up the rears", sawWheelspin)
+        assertTrue("the rear steps out (yaw=${"%.2f".format(maxYaw)})", maxYaw > 0.12)
+        assertTrue("a short stab is a fishtail, not a spin", !spun)
+        // lift off and brake: the rear regrips and the car straightens out
+        val yawAtLift = abs(sim.yaw)
+        t = 0.0
+        while (t < 0.9 && !sim.pendingCrash) {
+            sim.step(-0.30, 0.01); t += 0.01
+            if (sim.pendingSpinEvent) spun = true
+        }
+        assertFalse("catching it with a lift does not spin", spun)
+        assertTrue("yaw decays after lifting (${"%.2f".format(yawAtLift)} -> ${"%.2f".format(abs(sim.yaw))})", abs(sim.yaw) < yawAtLift * 0.75)
+    }
+
+    @Test
+    fun aggressiveThrottleThroughCornerSpins() {
+        val track = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val sim = CarSim(track, CarPerf.BASE)
+        sim.v = ReferenceDriver.speedProfile(track, CarPerf.BASE)[0]
+        assertTrue("reached a corner exit", driveToCornerExit(sim, track))
+        var spun = false
+        var maxYaw = 0.0
+        var t = 0.0
+        while (t < 1.6 && !sim.pendingCrash) {
+            sim.step(1.0, 0.01); t += 0.01
+            maxYaw = maxOf(maxYaw, abs(sim.yaw))
+            if (sim.pendingSpinEvent) spun = true
+        }
+        assertTrue("holding full throttle through the corner spins the car (maxYaw=${"%.2f".format(maxYaw)})", spun && sim.spinning)
+    }
+
+    @Test
+    fun steeringFollowsTheRacingLineThroughATransition() {
+        // the reference driver should hold the line within ~1 m through corners, nose pointing in
+        val track = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val perf = CarPerf.BASE
+        val profile = ReferenceDriver.speedProfile(track, perf)
+        val sim = CarSim(track, perf)
+        sim.v = profile[0]
+        var maxLat = 0.0; var maxGamma = 0.0; var yawed = 0.0
+        var t = 0.0
+        while (t < 200.0 && !sim.lapCrossed && !sim.pendingCrash) {
+            sim.step(ReferenceDriver.control(track, profile, sim.s, sim.v), 0.02); t += 0.02
+            maxLat = maxOf(maxLat, abs(sim.lat))
+            maxGamma = maxOf(maxGamma, abs(sim.gamma))
+            yawed = maxOf(yawed, abs(sim.yaw))
+        }
+        assertTrue("completed a lap", sim.lapCrossed)
+        assertTrue("held the racing line within 1.2 m (maxLat=${"%.2f".format(maxLat)})", maxLat < 1.2)
+        assertTrue("did not drift sideways (maxGamma=${"%.2f".format(maxGamma)})", maxGamma < 0.15)
+        assertTrue("nose turns into the corner (yaw=${"%.3f".format(yawed)})", yawed > 0.02)
+    }
 }

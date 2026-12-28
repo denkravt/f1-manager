@@ -703,13 +703,20 @@ fun PlayScreen(
     val head = viewHead.toDouble()
     val kerbNow = onKerb(geom, viewSd, viewLatd)
     val speedFrac = (viewVd / 92.0).coerceIn(0.0, 1.0).toFloat()
-    val slip = atan2(sim.latVel, max(viewVd, 15.0)).coerceIn(-0.45, 0.45)
-    val slideAmt = (abs(slip) * 2.4).coerceIn(0.0, 1.0).toFloat()
+    // travel direction vs the line (gamma) and nose vs travel (yaw): the car visibly points into a
+    // slide and rotates with the tail stepping out
+    val slip = sim.gamma.coerceIn(-1.0, 1.0)
+    val slideAmt = (abs(slip) * 2.4 + abs(sim.yaw) * 1.2).coerceIn(0.0, 1.0).toFloat()
     val slidingNow = slideAmt > 0.18f || sim.locked
     val controlsActive = running && !session.approaching && countdown <= 0f
     val cdNumber = when {
         !running -> 0
-        session.approaching -> ceil(max(session.approachTimeLeft, 0.01)).toInt().coerceIn(1, 3)
+        session.approaching -> {
+            // countdown tied to how far the car still is from the start/finish line
+            val remain = ((world.totalLen - viewSd) + world.totalLen) % world.totalLen
+            val tLeft = remain / max(viewVd, 12.0)
+            ceil(max(tLeft, 0.01)).toInt().coerceIn(1, 3)
+        }
         spec.mode == SessionMode.RACE && countdown > 0f -> ceil(countdown).toInt().coerceIn(1, 3)
         else -> 0
     }
@@ -771,7 +778,8 @@ fun PlayScreen(
             // ------- car (always upright on the travel line; the body yaws visibly in a slide)
             val carLen = max(5.0f * camScale, 20.dp.toPx())
             val carW = carLen * 0.36f
-            val yawDeg = (-Math.toDegrees(slip) * 0.9 + Math.toDegrees(sim.yaw)).toFloat()
+            // nose heading relative to the track direction = travel angle (gamma) + slip angle (yaw)
+            val yawDeg = (Math.toDegrees(sim.gamma) + Math.toDegrees(sim.yaw)).coerceIn(-75.0, 75.0).toFloat()
             // skid marks
             if ((sim.locked || slidingNow) && viewVd > 6.0) {
                 val alpha = 0.20f + 0.22f * max(slideAmt, if (sim.locked) 1f else 0f)

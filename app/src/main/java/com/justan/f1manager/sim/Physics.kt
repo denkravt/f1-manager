@@ -3,10 +3,13 @@ package com.justan.f1manager.sim
 import com.justan.f1manager.data.GameData
 import com.justan.f1manager.data.UpgradeCat
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sign
+import kotlin.math.sin
 
 /** Car performance envelope. All values in SI units (m/s, m/s^2). */
 data class CarPerf(
@@ -41,26 +44,28 @@ fun buildUpgradePerf(bought: Collection<String>): CarPerf {
 }
 
 /**
- * Core lap physics, closely modelled on Lap Rat:
- *  - the car steers itself along the racing line
+ * Core lap physics, modelled on Lap Rat's feel:
+ *  - steering is automatic, but it is a real tyre force: the nose turns only as fast as the front
+ *    tyres allow (pure-pursuit aim at the racing line ahead), and the travel direction follows
+ *    the nose only as fast as the rear tyres allow
  *  - one input axis: positive = throttle, negative = brake
- *  - carrying too much speed into a corner pushes the car wide (off the ideal line)
- *  - braking harder than 80% locks the wheels, hurting braking and steering
- *  - leaving the racing surface slows you down; hitting the barrier is a crash
+ *  - braking over 80% locks the fronts: no steering, the car plows straight until you ease off
+ *  - too much throttle lights the rears: the back steps out (fishtail), more = spin; lifting works
+ *  - carrying too much speed pushes the car wide; hitting the barrier is a crash
  */
 class CarSim(val track: Track, val perf: CarPerf) {
     val geom: TrackGeometry get() = track.geom
 
-    var s: Double = 0.0          // arc length along the centreline (m)
+    var s: Double = 0.0          // arc length along the racing line (m)
     var v: Double = 0.0          // speed (m/s)
     var lat: Double = 0.0        // lateral offset from the racing line (m, + = right)
-    var latVel: Double = 0.0
+    var latVel: Double = 0.0     // lateral speed relative to the racing line (m/s)
     var locked: Boolean = false  // wheels currently locked
     var sliding: Boolean = false // tyres past their limit: car is sliding wide / drifting
     var wheelspin: Boolean = false // too much throttle for the available traction
     var spinning: Boolean = false  // big spin: car rotated past recovery until it slows down
-    var yaw: Double = 0.0        // body rotation vs travel direction (rad, + = clockwise / right)
-    var yawVel: Double = 0.0
+    var yaw: Double = 0.0        // slip angle: nose vs travel direction (rad, + = clockwise / right)
+    var yawVel: Double = 0.0     // yaw rate of the nose (rad/s)
     var flatspot: Boolean = false
     var offTrack: Boolean = false
     var lapCrossed: Boolean = false
@@ -70,13 +75,18 @@ class CarSim(val track: Track, val perf: CarPerf) {
     var pendingSpinEvent: Boolean = false
     var pendingOffTrackNow: Boolean = false
 
+    /** Direction the car is actually travelling vs the racing-line tangent (rad, + = right). */
+    var gamma: Double = 0.0
+    private var rPath: Double = 0.0   // turn rate of the travel direction (rad/s)
+    private var spinRate: Double = 0.0 // extra yaw rate while the rear is sliding (rad/s)
+
     /** Lateral distance from centreline (positive = right). */
     fun centerLateral(): Double = geom.lineOffAt(s) + lat
 
     fun isOffTrack(): Boolean = abs(centerLateral()) > geom.halfWidth
 
     fun reset() {
-        s = 0.0; v = 0.0; lat = 0.0; latVel = 0.0
+        s = 0.0; v = 0.0; lat = 0.0; latVel = 0.0; gamma = 0.0; rPath = 0.0; spinRate = 0.0
         locked = false; sliding = false; wheelspin = false; spinning = false
         yaw = 0.0; yawVel = 0.0
         flatspot = false; offTrack = false
@@ -95,7 +105,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val throttle = input.coerceIn(0.0, 1.0)
         val brake = (-input).coerceIn(0.0, 1.0)
         val wasLocked = locked
-        // hysteresis: lock above 80% brake, only release below 68% (stops lock-state flicker)
+        // hysteresis: lock above 80% brake, only release below 68%; below 16 m/s the wheels can't lock
         val lockedNow = if (locked) (brake > 0.68 && v > 14.0) else (brake > BRAKE_LOCK_THRESHOLD && v > 16.0)
         if (lockedNow && !wasLocked) {
             pendingLockEvent = true
@@ -104,71 +114,82 @@ class CarSim(val track: Track, val perf: CarPerf) {
         locked = lockedNow
 
         val off = isOffTrack()
-
-        // cornering demand first, so sliding wide also scrubs speed
-        val kLine = geom.lineCurvAt(s)
-        val steer = (abs(kLine) / 0.010).coerceIn(0.0, 1.0)
+        val gripAll = perf.grip * track.gripScale * (if (off) 0.34 else 1.0) * (if (flatspot) 0.97 else 1.0)
         val lowGear = (1.0 - v / (perf.topSpeed * 0.86)).coerceIn(0.0, 1.0)
 
-        // ---- traction / oversteer ----------------------------------------------------------
-        // Too much throttle lights up the rears; while steering that rotates the car (power
-        // oversteer). Braking hard while turning unloads the rear and spins it (brake oversteer).
-        var yawTorque = 0.0
-        wheelspin = throttle > 0.88 && lowGear > 0.04 && v < perf.topSpeed * 0.80
-        val thrOver = ((throttle - 0.86) / 0.14).coerceIn(0.0, 1.0)
-        if (thrOver > 0.0 && steer > 0.04 && v > 2.0 && !off) {
-            yawTorque += sign(kLine) * thrOver * lowGear * (0.25 + steer) * 7.5
+        // ---- traction: wheelspin and brake-while-turning take grip off the rear axle --------------
+        val ws = ((throttle - 0.82) / 0.18).coerceIn(0.0, 1.0) * (lowGear * 2.0).coerceIn(0.0, 1.0)
+        wheelspin = ws > 0.10
+        val kHere = geom.lineCurvAt(s)
+        val turning = abs(yaw) > 0.04 || abs(kHere) > 0.002
+        val brakeOver = ((brake - 0.70) / 0.30).coerceIn(0.0, 1.0) * (if (turning && v > 14.0 && !off) 1.0 else 0.0)
+
+        // path tracking: feed-forward the line's own curvature just ahead, plus a damped lateral /
+        // heading correction back to the line. The correction is only a *demand* - the tyres decide
+        // how much of it actually happens (locked fronts: none, sliding rears: the slide wins).
+        val lookahead = (5.0 + 0.20 * v).coerceIn(5.0, 20.0)
+        val kAhead = geom.lineCurvAt(s + 0.05 * v)
+        // the car's normal slip angle for this corner; if it is already sliding beyond that the
+        // auto-steer eases off / counter-steers (like a driver catching a slide) as far as front grip allows
+        val yawTarget = abs(kAhead * v * v / TYRE_CHASE)
+        var kCmd = kAhead - 0.6 * lat / (lookahead * lookahead) - 2.2 * gamma / lookahead
+        // if the car is sliding well past its normal slip angle, stop steering for the apex: the
+        // front goes quiet so the slide develops; ease off, the rear regrips and the line-following
+        // straightens the car again. Only a big slide gets active opposite lock.
+        val yawExcess = abs(yaw) - maxOf(0.10, 1.8 * yawTarget)
+        if (yawExcess > 0.0) {
+            kCmd = 0.15 * kAhead - sign(yaw) * 0.6 * (abs(yaw) - 0.45).coerceAtLeast(0.0)
         }
-        val brkOver = ((brake - 0.78) / 0.22).coerceIn(0.0, 1.0)
-        if (brkOver > 0.0 && steer > 0.04 && v > 14.0 && !off) {
-            yawTorque += sign(kLine) * brkOver * (0.2 + steer) * (if (locked) 9.0 else 4.5)
-        }
-        val tractionLoss = wheelspin || brkOver > 0.25
-        yawVel += (yawTorque - yaw * (if (tractionLoss) 2.0 else 5.5) - yawVel * 2.6) * dt
-        if (yawVel > 5.0) yawVel = 5.0
-        if (yawVel < -5.0) yawVel = -5.0
-        yaw += yawVel * dt
-        if (yaw > 3.05) { yaw = 3.05; yawVel = 0.0 }
-        if (yaw < -3.05) { yaw = -3.05; yawVel = 0.0 }
-        if (!spinning && abs(yaw) > 1.40) {
+        val kLook = kAhead
+
+        val frontFactor = if (locked) 0.045 else (1.0 - 0.16 * brake) * (1.0 - 0.30 * ws)
+        val frontCap = (gripAll * frontFactor).coerceAtLeast(0.0)
+
+        // rear axle: what the travel direction can be turned with (friction ellipse: drive/brake use)
+        var rearFactor = if (locked) 0.55 else (1.0 - 0.78 * ws) * (1.0 - 0.55 * brakeOver)
+        if (abs(yaw) > 0.12) rearFactor *= 1.0 - 0.50 * ((abs(yaw) - 0.12) / 0.42).coerceIn(0.0, 1.0)
+        if (spinning) rearFactor *= 0.70
+        val rearCap = gripAll * rearFactor.coerceIn(0.08, 1.0)
+
+        val vSafe = max(v, 3.0)
+        // nose yaw rate follows the steering aim, capped by the front tyres' grip
+        val rDes = (kCmd * v).coerceIn(-frontCap / vSafe, frontCap / vSafe)
+        yawVel += (rDes - yawVel) * min(1.0, dt * 80.0)
+
+        // travel direction chases where the nose points, capped by the rear tyres' grip
+        val rPathDes = (TYRE_CHASE * yaw).coerceIn(-rearCap, rearCap) / vSafe
+        rPath += (rPathDes - rPath) * min(1.0, dt * 80.0)
+
+        // a sliding rear keeps rotating the car the way it is already sliding (fishtail -> spin):
+        // only drive/traction abuse (wheelspin, brake-while-turning) keeps the rear "let go" -
+        // ease off and the boost dies (rearGripLoss -> 0), counter-steer bites and the car gathers
+        // itself up again
+        val rearGripLoss = if (locked) 0.45 else (0.78 * ws + 0.55 * brakeOver).coerceAtMost(0.88)
+        val spinBoost = if (abs(yaw) > 0.06 && (!off || spinning)) {
+            sign(yaw) * (abs(yaw) - 0.06) * 14.0 * rearGripLoss
+        } else 0.0
+        spinRate += (spinBoost - spinRate) * min(1.0, dt * 14.0)
+        if (abs(yaw) > 0.06) yawVel += spinRate
+        if (yawVel > 7.0) yawVel = 7.0
+        if (yawVel < -7.0) yawVel = -7.0
+
+        // integrate the angles in the (rotating) racing-line frame
+        val fwd0 = v * cos(gamma)
+        yaw += (yawVel - rPath) * dt
+        gamma += (rPath - kHere * max(fwd0, 0.0)) * dt
+        while (gamma > Math.PI) gamma -= 2 * Math.PI
+        while (gamma < -Math.PI) gamma += 2 * Math.PI
+        if (yaw > 3.05) { yaw = 3.05; if (yawVel > 0.0) yawVel = 0.0 }
+        if (yaw < -3.05) { yaw = -3.05; if (yawVel < 0.0) yawVel = 0.0 }
+        if (!spinning && abs(yaw) > 1.20) {
             spinning = true
             pendingSpinEvent = true
         }
         if (spinning && v < 9.0) spinning = false
-        val yawLoss = (abs(yaw) / 1.6).coerceIn(0.0, 1.0)
-        val cornering = steer > 0.03 || abs(latVel) > 1.0
 
-        val gripMult = (if (off) 0.34 else 1.0) *
-                (if (locked) 0.26 else 1.0) *
-                (if (flatspot) 0.96 else 1.0) *
-                (1.0 - 0.42 * yawLoss) *
-                (if (spinning) 0.55 else 1.0)
-        val avail = perf.grip * track.gripScale * gripMult
-        val need = v * v * abs(kLine)
-        var latAcc = 0.0
-        var excess = 0.0
-        if (need > avail && v > 4.0 && !off) {
-            // understeer: too fast for the corner -> the car washes wide; the self-steer
-            // cannot keep it on the racing line once the tyres are past their limit
-            excess = need - avail
-            latAcc += -sign(kLine) * (excess * 1.5 + 1.4)
-        }
-        if (locked && v > 16.0 && abs(kLine) > 0.0008) {
-            latAcc += -sign(kLine) * 6.0
-        }
-        // once the body is rotated (oversteer / spin) the car keeps sliding outward
-        if (abs(yaw) > 0.12) {
-            latAcc += -sign(yaw) * (abs(yaw) - 0.12) * 2.6 * (if (sign(yaw) == sign(kLine)) 1.0 else 0.5)
-        }
-        val slidingNow = excess > 0.0 || (locked && v > 8.0) || abs(yaw) > 0.25
-        sliding = slidingNow
-        // self-aligning steering: weak while the tyres are sliding so the car drifts wide and
-        // carries its momentum; it only bites again once you have slowed below the limit
-        val align = if (off) 0.55 else if (slidingNow) 0.62 else 1.55
-        val damp = if (off) 1.2 else if (slidingNow) 1.1 else 2.3
-        latAcc += -lat * align * (if (locked) 0.35 else 1.0) - latVel * damp
+        sliding = (locked && v > 8.0) || abs(yaw) > 0.10 || (wheelspin && abs(yaw) > 0.05)
 
-        // longitudinal
+        // ---- longitudinal --------------------------------------------------------------------------
         var accel = 0.0
         if (throttle > 0.0 && v < perf.topSpeed) {
             val r = v / perf.topSpeed
@@ -179,17 +200,16 @@ class CarSim(val track: Track, val perf: CarPerf) {
         }
         // drag + rolling resistance, more on grass
         accel -= 0.5 + 0.00025 * v * v
-        if (excess > 0.0) accel -= excess * 0.26      // tyre scrub while sliding wide
-        if (abs(latVel) > 0.4) accel -= abs(latVel) * 1.1   // slide friction bleeding speed
-        if (abs(yaw) > 0.3) accel -= abs(yaw) * 1.6          // sideways tyres drag hard
-        if (spinning) accel -= 5.0
-        if (locked) accel -= 1.5                       // flat-spotted tyres drag
+        if (abs(yaw) > 0.12) accel -= (abs(yaw) - 0.12) * 2.2   // sideways tyres drag hard
+        if (locked) accel -= 1.5                                 // flat-spotted tyres
         if (off) accel -= 8.5 + 0.0030 * v * v
-        if (wheelspin && accel > 0.0) accel *= 0.72    // spinning rears, less drive
+        if (wheelspin && accel > 0.0) accel *= 0.72              // spinning rears, less drive
+        if (spinning) accel -= 2.0
         v = (v + accel * dt).coerceIn(0.0, perf.topSpeed)
 
-        // lateral
-        latVel += latAcc * dt
+        // ---- move: travel direction is gamma, slip angle is yaw -------------------------------------
+        val fwd = v * cos(gamma)
+        latVel = v * sin(gamma)
         lat += latVel * dt
 
         // off-track transitions + barrier
@@ -202,7 +222,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         }
 
         // move along the track
-        val ns = s + v * dt
+        val ns = s + fwd * dt
         if (ns >= geom.totalLen) {
             s = ns - geom.totalLen
             lapCrossed = true
@@ -213,8 +233,11 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
     companion object {
         const val BRAKE_LOCK_THRESHOLD = 0.80
+        /** Lateral-grip-to-slip-angle gain of the rear axle (m/s^2 per rad). */
+        const val TYRE_CHASE = 900.0
     }
 }
+
 
 enum class SessionMode { PRACTICE, QUALIFYING, RACE }
 
@@ -370,6 +393,7 @@ class HotLapSession(
         sim.pendingSpinEvent = false
         sim.lat *= 0.5
         sim.latVel = 0.0
+        sim.gamma *= 0.2
     }
 
     /** Call after a qualifying attempt has been recorded (or crashed) to move on. */
@@ -401,7 +425,12 @@ class HotLapSession(
             // auto-driver brings the car up to the line; player input is ignored until handover
             val prof = approachProfile ?: return
             val target = min(track.geom.interp(prof, sim.s), approachCap)
-            val auto = ReferenceDriver.controlTarget(track, target, sim.s, sim.v)
+            // auto-driver holds the run-up profile (full-ish throttle under the wheelspin threshold)
+            val auto = if (sim.v < target - 0.10) {
+                ((target - sim.v) * 1.4 + 0.5).coerceIn(0.0, 1.0).coerceAtMost(0.81)
+            } else {
+                -((sim.v - target) * 0.9).coerceIn(0.0, 0.74)
+            }
             sim.step(auto, dt)
             approachElapsed += dt
             approachTimeLeft = (approachDuration - approachElapsed).coerceAtLeast(0.0)
