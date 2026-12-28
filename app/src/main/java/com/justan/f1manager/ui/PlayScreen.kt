@@ -490,7 +490,10 @@ fun PlayScreen(
     var tick by remember { mutableIntStateOf(0) }
     var fastForward by remember { mutableStateOf(false) }
     var showAbort by remember { mutableStateOf(false) }
-    var countdown by remember { mutableFloatStateOf(COUNTDOWN_START) }
+    var countdown by remember { mutableFloatStateOf(if (spec.mode == SessionMode.RACE) COUNTDOWN_START else 0f) }
+    var shakeAmp by remember { mutableFloatStateOf(0f) }
+    var timeSec by remember { mutableFloatStateOf(0f) }
+    var zoomFrac by remember { mutableFloatStateOf(0f) }
     var toast by remember { mutableStateOf<Toast?>(null) }
     var toastLeft by remember { mutableFloatStateOf(0f) }
     var sectorPop by remember { mutableStateOf<Popup?>(null) }
@@ -512,12 +515,12 @@ fun PlayScreen(
 
     fun resetForAttempt() {
         input.value = 0f; input.target = 0f; input.dragging = false
-        countdown = COUNTDOWN_START
+        countdown = if (spec.mode == SessionMode.RACE) COUNTDOWN_START else 0f
         toast = null; toastLeft = 0f
         sectorPop = null; sectorLeft = 0f
         lapPop = null; lapLeft = 0f
-        viewS = 0f; viewLat = 0f; viewV = 0f
-        viewHead = geom.heading[0].toFloat()
+        viewS = session.sim.s.toFloat(); viewLat = session.sim.lat.toFloat(); viewV = session.sim.v.toFloat()
+        viewHead = geom.headingAt(session.sim.s).toFloat()
     }
 
     LaunchedEffect(session) {
@@ -537,9 +540,11 @@ fun PlayScreen(
                 val s0 = sim.s
                 val l0 = sim.lat
                 val v0 = sim.v
+                val flyingMode = spec.mode != SessionMode.RACE
+                val blockingCountdown = !flyingMode && countdown > 0f
 
                 if (session.phase == HotLapSession.Phase.RUNNING) {
-                    if (countdown > 0f) {
+                    if (blockingCountdown) {
                         countdown -= dt.toFloat()
                         input.target = 0f; input.dragging = false
                         input.update(dt.toFloat())
@@ -575,7 +580,7 @@ fun PlayScreen(
                 }
 
                 // interpolate the rendered car between physics steps -> smooth world scroll
-                if (session.phase == HotLapSession.Phase.RUNNING && countdown <= 0f) {
+                if (session.phase == HotLapSession.Phase.RUNNING && !blockingCountdown) {
                     val totalLen = geom.totalLen
                     var dsStep = sim.s - s0
                     if (dsStep < -totalLen / 2) dsStep += totalLen
@@ -585,8 +590,9 @@ fun PlayScreen(
                     val lDisp = l0 + (sim.lat - l0) * alpha
                     val vDisp = v0 + (sim.v - v0) * alpha
                     viewS = sDisp.toFloat(); viewLat = lDisp.toFloat(); viewV = vDisp.toFloat()
-                    val slip = atan2(sim.latVel, max(vDisp, 6.0)).coerceIn(-0.42, 0.42)
-                    val target = geom.headingAt(sDisp) + slip * 0.8
+                    // camera follows the track heading only (no slip term) and is low-pass filtered,
+                    // so braking and slides never make the view jitter
+                    val target = geom.headingAt(sDisp)
                     var dh = target - viewHead
                     while (dh > Math.PI) dh -= 2 * Math.PI
                     while (dh < -Math.PI) dh += 2 * Math.PI
@@ -596,17 +602,25 @@ fun PlayScreen(
                     viewHead = geom.headingAt(sim.s).toFloat()
                 }
 
-                // audio follows the rendered state
+                // smoothed rumble + zoom so hard braking / lock-ups / crashes stay calm
+                timeSec += dt.toFloat()
                 val kerbAudio = onKerb(geom, viewS.toDouble(), viewLat.toDouble())
-                audio.speedFrac = (viewV / 92f).coerceIn(0f, 1f)
+                val shakeTarget = (if (sim.locked) 0.9f else 0f) + (if (sim.offTrack) 0.8f else 0f) +
+                        (if (kerbAudio) 0.35f else 0f) + 0.10f * (viewV / 92f)
+                shakeAmp += (shakeTarget - shakeAmp) * (1f - kotlin.math.exp(-dt.toFloat() * 8f))
+                val sf = (viewV / 92f).coerceIn(0f, 1f)
+                zoomFrac += (sf - zoomFrac) * (1f - kotlin.math.exp(-dt.toFloat() * 4f))
+
+                // audio follows the rendered state
+                audio.speedFrac = sf
                 audio.gear = gearFor(viewV.toDouble())
                 audio.throttle = input.value.coerceAtLeast(0f)
                 audio.brake = (-input.value).coerceAtLeast(0f)
                 audio.locked = sim.locked
                 audio.offTrack = sim.offTrack
                 audio.kerb = kerbAudio
-                audio.slide = max(abs(atan2(sim.latVel, max(viewV.toDouble(), 6.0))) * 3.0, abs(sim.yaw) * 0.8).toFloat().coerceIn(0f, 1f)
-                audio.running = session.phase == HotLapSession.Phase.RUNNING && countdown <= 0f && session.started
+                audio.slide = max(abs(atan2(sim.latVel, max(viewV.toDouble(), 15.0))) * 3.0, abs(sim.yaw) * 0.8).toFloat().coerceIn(0f, 1f)
+                audio.running = session.phase == HotLapSession.Phase.RUNNING && !blockingCountdown && session.started
 
                 while (consumed < session.events.size) {
                     val ev = session.events[consumed++]
@@ -689,9 +703,16 @@ fun PlayScreen(
     val head = viewHead.toDouble()
     val kerbNow = onKerb(geom, viewSd, viewLatd)
     val speedFrac = (viewVd / 92.0).coerceIn(0.0, 1.0).toFloat()
-    val slip = atan2(sim.latVel, max(viewVd, 6.0)).coerceIn(-0.5, 0.5)
+    val slip = atan2(sim.latVel, max(viewVd, 15.0)).coerceIn(-0.45, 0.45)
     val slideAmt = (abs(slip) * 2.4).coerceIn(0.0, 1.0).toFloat()
     val slidingNow = slideAmt > 0.18f || sim.locked
+    val controlsActive = running && !session.approaching && countdown <= 0f
+    val cdNumber = when {
+        !running -> 0
+        session.approaching -> ceil(max(session.approachTimeLeft, 0.01)).toInt().coerceIn(1, 3)
+        spec.mode == SessionMode.RACE && countdown > 0f -> ceil(countdown).toInt().coerceIn(1, 3)
+        else -> 0
+    }
 
     Box(
         modifier = Modifier
@@ -707,12 +728,11 @@ fun PlayScreen(
             drawRect(MapVerge.copy(alpha = 0.35f), topLeft = Offset.Zero, size = Size(w, h))
 
             // speed-sensitive zoom: wide at top speed so braking zones come into view, tighter at low speed
-            val camScale = w / (56f + 12f * speedFrac)   // 6.43 -> 5.29 dp per metre (wide, readable road)
-            // rumble / slide shake: kerbs, locked wheels, off-track grass, plus a faint high-speed buzz
-            val shake = ((if (sim.locked) 2.8f else 0f) + (if (sim.offTrack) 2.0f else 0f) +
-                    (if (kerbNow) 1.1f else 0f) + speedFrac * 0.45f).dp.toPx()
-            val fx = w * 0.42f + sin(t * 2.3f) * shake
-            val fy = h * 0.585f + cos(t * 3.05f) * shake
+            val camScale = w / (56f + 12f * zoomFrac)   // 6.43 -> 5.29 dp per metre (wide, readable road)
+            // smooth low-frequency rumble: kerbs, locked wheels, off-track grass, faint high-speed buzz
+            val shake = shakeAmp.dp.toPx()
+            val fx = w * 0.42f + sin(timeSec * 34f) * shake
+            val fy = h * 0.585f + cos(timeSec * 29f) * shake
             val rotDeg = (-Math.toDegrees(head) - 90.0).toFloat()
 
             withTransform({
@@ -840,7 +860,7 @@ fun PlayScreen(
                     onDragStart = { input.dragging = true },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        if (session.phase == HotLapSession.Phase.RUNNING && countdown <= 0f) {
+                        if (session.phase == HotLapSession.Phase.RUNNING && !session.approaching && countdown <= 0f) {
                             input.target = (input.target - dragAmount.y / (size.height * 0.15f)).coerceIn(-1f, 1f)
                         }
                     },
@@ -870,15 +890,15 @@ fun PlayScreen(
                 RoundBtn("♪", active = soundOn) { soundOn = !soundOn; audio.enabled = soundOn }
             }
 
-            // top-right: track panel with next corner + minimap
-            val cornerInfo = world.nextCorner(if (started || session.laps.isNotEmpty()) viewSd else 0.0)
+            // next corner is always relative to the rendered car (so the run-up shows T1 counting down)
+            val cornerInfo = world.nextCorner(viewSd)
             TrackPanel(
                 spec, world, cornerInfo, carX, carY, teamColor,
                 Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 6.dp)
             )
 
-            // countdown
-            if (running && countdown > 0f) {
+            // countdown (race: pre-start 3-2-1; flying laps: 3-2-1 over the run-up to the line)
+            if (running && cdNumber > 0) {
                 Box(
                     Modifier.align(Alignment.Center).offset(y = (-136).dp)
                         .size(width = 150.dp, height = 132.dp)
@@ -886,7 +906,7 @@ fun PlayScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "${ceil(countdown).toInt().coerceIn(1, 3)}",
+                        "$cdNumber",
                         fontSize = 104.sp, fontWeight = FontWeight.Bold, color = HudInk
                     )
                 }
@@ -992,7 +1012,7 @@ fun PlayScreen(
 
             // throttle / brake slider: lower-right, Lap Rat position; the thumb sits exactly under the finger
             ThrottleSlider(
-                input.value, running && countdown <= 0f, input,
+                input.value, controlsActive, input,
                 Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 20.dp).width(96.dp).fillMaxHeight(0.42f)
             )
 

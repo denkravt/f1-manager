@@ -289,8 +289,11 @@ object ReferenceDriver {
     }
 
     /** Reference driver's throttle/brake input at the current state. */
-    fun control(track: Track, profile: DoubleArray, s: Double, v: Double): Double {
-        val target = track.geom.interp(profile, s)
+    fun control(track: Track, profile: DoubleArray, s: Double, v: Double): Double =
+        controlTarget(track, track.geom.interp(profile, s), s, v)
+
+    /** Throttle/brake input to hold a target speed at track position s. */
+    fun controlTarget(track: Track, target: Double, s: Double, v: Double): Double {
         val steer = (abs(track.geom.lineCurvAt(s)) / 0.010).coerceIn(0.0, 1.0)
         val throttleCap = if (steer > 0.04) 0.80 else 1.0   // smooth driver: no wheelspin out of corners
         return if (v < target - 0.15) {
@@ -298,6 +301,40 @@ object ReferenceDriver {
         } else {
             -((v - target) * 0.9).coerceIn(0.0, 0.74)
         }
+    }
+
+    /**
+     * Speed the car should be doing at the start/finish line on a flying lap so that a player who
+     * takes over there has time to react and brake for the next corner. Never higher than the ideal
+     * profile speed at the line; lower when a slow corner is close after the line.
+     */
+    fun handoverSpeed(track: Track, perf: CarPerf, reaction: Double = 0.5, brakeFactor: Double = 0.66): Double {
+        val g = track.geom
+        val prof = speedProfile(track, perf)
+        val brake = perf.brake * brakeFactor
+        val horizon = 420.0
+        fun feasible(v0: Double): Boolean {
+            var d = 0.0
+            var k = 1
+            while (d <= horizon && k <= g.n) {
+                d += g.ds
+                val lim = prof[k % g.n]
+                if (v0 > lim) {
+                    val need = v0 * reaction + (v0 * v0 - lim * lim) / (2 * brake)
+                    if (need > d) return false
+                }
+                k++
+            }
+            return true
+        }
+        if (feasible(prof[0])) return prof[0]
+        var lo = 10.0
+        var hi = prof[0]
+        repeat(24) {
+            val mid = (lo + hi) / 2
+            if (feasible(mid)) lo = mid else hi = mid
+        }
+        return lo
     }
 
     /** Returns the standing-start lap time, or -1 if the reference driver fails. */

@@ -60,14 +60,22 @@ class SimBehaviorTest {
         val track = TrackCache.get(GameData.circuitById["italy"]!!)
         val q = HotLapSession(SessionMode.QUALIFYING, track, CarPerf.BASE)
         q.begin()
-        assertTrue("qualifying starts at the line already flying (v=${q.sim.v})", q.sim.v > 30.0)
-        assertTrue("qualifying clock runs from the start", q.started)
-        assertEquals(0.0, q.sim.s, 1e-9)
+        assertTrue("qualifying opens with an auto-driven run-up", q.approaching)
+        assertFalse("lap clock waits for the line", q.started)
+        assertTrue("already at speed on the run-up (v=${q.sim.v})", q.sim.v > 30.0)
+        assertTrue("run-up starts behind the line", q.sim.s > track.geom.totalLen * 0.85)
+        var t = 0.0
+        while (q.approaching && t < 12.0) { q.step(0.0, 0.02); t += 0.02 }
+        assertFalse("run-up hands over at the line", q.approaching)
+        assertTrue("lap clock starts at the line", q.started)
+        assertEquals("clock starts from zero at the line", 0.0, q.lapClock, 1e-9)
+        assertTrue("handover speed flying (v=${q.sim.v})", q.sim.v > 20.0)
 
         val p = HotLapSession(SessionMode.PRACTICE, track, CarPerf.BASE)
         p.begin()
-        assertTrue("practice starts flying (v=${p.sim.v})", p.sim.v > 30.0)
-        assertTrue(p.started)
+        assertTrue("practice opens with a run-up", p.approaching)
+        assertTrue("practice run-up at speed (v=${p.sim.v})", p.sim.v > 30.0)
+        assertFalse(p.started)
 
         val r = HotLapSession(SessionMode.RACE, track, CarPerf.BASE)
         r.begin()
@@ -198,8 +206,9 @@ class SimBehaviorTest {
         val track = TrackCache.get(GameData.circuitById["monaco"]!!)
         val session = HotLapSession(SessionMode.QUALIFYING, track, CarPerf.BASE)
         session.begin()
+        while (session.approaching) session.step(0.0, 0.02)   // auto run-up to the line
         session.step(0.5, 0.001)
-        session.sim.lat = 9.0
+        session.sim.lat = 12.0
         session.step(0.0, 0.001)
         assertEquals("one off-track invalidates the qualifying lap", HotLapSession.Phase.BETWEEN_ATTEMPTS, session.phase)
         assertFalse(session.crashed)
@@ -245,6 +254,35 @@ class SimBehaviorTest {
         assertTrue(session.crashed)
         assertEquals(HotLapSession.Phase.FINISHED, session.phase)
         assertEquals(0, session.laps.size)
+    }
+
+    @Test
+    fun flyingLapRunUpAdjustsHandoverSpeedForTheCornerAhead() {
+        // China: the line is right before a slow T1, so the handover cap must bite hard
+        val china = TrackCache.get(GameData.circuitById["china"]!!)
+        val ideal = ReferenceDriver.flyingStartSpeed(china, CarPerf.BASE)
+        val safe = ReferenceDriver.handoverSpeed(china, CarPerf.BASE)
+        println("china ideal line speed=${"%.0f".format(ideal * 3.6)} kph safe handover=${"%.0f".format(safe * 3.6)} kph")
+        assertTrue("china handover (${"%.0f".format(safe * 3.6)}) capped well below ideal (${"%.0f".format(ideal * 3.6)})", safe < ideal - 8.0)
+
+        val s = HotLapSession(SessionMode.QUALIFYING, china, CarPerf.BASE)
+        s.begin()
+        assertTrue(s.approaching)
+        assertFalse(s.started)
+        assertTrue("run-up starts behind the line", s.sim.s > china.geom.totalLen - 700.0)
+        var t = 0.0
+        while (s.approaching && t < 12.0) { s.step(0.0, 0.02); t += 0.02 }
+        assertFalse(s.approaching)
+        assertTrue(s.started)
+        assertEquals(0.0, s.lapClock, 1e-9)
+        assertTrue("handover speed (${"%.0f".format(s.sim.v * 3.6)}) respects the safe cap", s.sim.v <= safe + 1.5)
+        // on a circuit whose line is followed by a long straight the cap doesn't bite
+        val monza = TrackCache.get(GameData.circuitById["italy"]!!)
+        assertEquals(
+            "monza line speed uncapped",
+            ReferenceDriver.flyingStartSpeed(monza, CarPerf.BASE),
+            ReferenceDriver.handoverSpeed(monza, CarPerf.BASE), 1e-6
+        )
     }
 
     @Test

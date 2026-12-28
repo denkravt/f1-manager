@@ -4,6 +4,7 @@ import com.justan.f1manager.data.GameData
 import com.justan.f1manager.data.UpgradeCat
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sign
 
@@ -94,12 +95,13 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val throttle = input.coerceIn(0.0, 1.0)
         val brake = (-input).coerceIn(0.0, 1.0)
         val wasLocked = locked
-        val lockedNow = brake > BRAKE_LOCK_THRESHOLD && v > 16.0
+        // hysteresis: lock above 80% brake, only release below 68% (stops lock-state flicker)
+        val lockedNow = if (locked) (brake > 0.68 && v > 14.0) else (brake > BRAKE_LOCK_THRESHOLD && v > 16.0)
         if (lockedNow && !wasLocked) {
             pendingLockEvent = true
             flatspot = true
         }
-        if (!lockedNow && (brake < 0.55 || v <= 16.0)) locked = false else locked = lockedNow
+        locked = lockedNow
 
         val off = isOffTrack()
 
@@ -271,6 +273,16 @@ class HotLapSession(
     var lastLap: LapRecord? = null
     private var alertLockups: Int = 0
 
+    /** Flying laps begin with an auto-driven run-up to the line (Lap Rat style countdown). */
+    var approaching: Boolean = false
+        private set
+    var approachTimeLeft: Double = 0.0
+        private set
+    private var approachDuration: Double = 0.0
+    private var approachElapsed: Double = 0.0
+    private var approachCap: Double = 0.0
+    private var approachProfile: DoubleArray? = null
+
     val isQualifying: Boolean get() = mode == SessionMode.QUALIFYING
     val timeLeft: Double get() = (timeLimitSec - elapsed).coerceAtLeast(0.0)
     val progress: Double get() = when (mode) {
@@ -291,7 +303,7 @@ class HotLapSession(
                 lapTopSpeed = 0.0; lapLockups = 0; lapOffs = 0
                 crashed = false; voidReason = null
                 phase = Phase.RUNNING
-                if (mode == SessionMode.PRACTICE) startFlyingLap()
+                if (mode == SessionMode.PRACTICE) startFlyingApproach()
             }
         }
     }
@@ -300,6 +312,7 @@ class HotLapSession(
     fun beginAttempt() {
         sim.reset()
         started = false
+        approaching = false
         lapClock = 0.0
         offCount = 0
         lapTopSpeed = 0.0
@@ -308,13 +321,55 @@ class HotLapSession(
         crashed = false
         voidReason = null
         phase = Phase.RUNNING
-        if (isQualifying) startFlyingLap()
+        if (isQualifying) startFlyingApproach()
     }
 
-    /** Hot laps (practice and qualifying) begin at speed on the line, already flying. */
-    private fun startFlyingLap() {
-        sim.v = ReferenceDriver.flyingStartSpeed(track, perf)
+    /**
+     * Practice / qualifying laps start with an auto-driven run-up: the car is already on track a
+     * few seconds before the start/finish line, following the reference line at a speed capped so
+     * the player can still brake for the next corner when control is handed over at the line.
+     */
+    private fun startFlyingApproach() {
+        val g = track.geom
+        val n = g.n
+        val prof = ReferenceDriver.speedProfile(track, perf)
+        val cap = ReferenceDriver.handoverSpeed(track, perf)
+        approachProfile = prof
+        approachCap = cap
+        // walk backwards from the line along the capped profile until we have ~3 s of countdown
+        var acc = 0.0
+        var steps = 0
+        var idx = n - 1
+        while (acc < 3.0 && steps < n / 3) {
+            val vv = min(prof[idx], cap).coerceAtLeast(14.0)
+            acc += g.ds / vv
+            steps++
+            idx = (idx - 1 + n) % n
+        }
+        val startS = (n - steps % n) * g.ds % g.totalLen
+        sim.reset()
+        sim.s = startS
+        sim.v = min(prof[g.idxAt(startS)], cap).coerceAtLeast(14.0)
+        approachDuration = acc
+        approachElapsed = 0.0
+        approachTimeLeft = acc
+        approaching = true
+        started = false
+        lapClock = 0.0
+    }
+
+    /** Hand over control the moment the car crosses the start/finish line. */
+    private fun finishApproach() {
+        approaching = false
+        approachTimeLeft = 0.0
         started = true
+        lapClock = 0.0
+        sim.pendingCrash = false
+        sim.pendingOffEvent = false
+        sim.pendingLockEvent = false
+        sim.pendingSpinEvent = false
+        sim.lat *= 0.5
+        sim.latVel = 0.0
     }
 
     /** Call after a qualifying attempt has been recorded (or crashed) to move on. */
@@ -342,6 +397,21 @@ class HotLapSession(
 
     fun step(input: Double, dt: Double) {
         if (phase != Phase.RUNNING) return
+        if (approaching) {
+            // auto-driver brings the car up to the line; player input is ignored until handover
+            val prof = approachProfile ?: return
+            val target = min(track.geom.interp(prof, sim.s), approachCap)
+            val auto = ReferenceDriver.controlTarget(track, target, sim.s, sim.v)
+            sim.step(auto, dt)
+            approachElapsed += dt
+            approachTimeLeft = (approachDuration - approachElapsed).coerceAtLeast(0.0)
+            if (sim.pendingCrash) {
+                // safety net: should never happen on the capped profile
+                sim.reset(); sim.s = track.geom.totalLen - 20.0
+            }
+            if (sim.lapCrossed) finishApproach()
+            return
+        }
         val inp = input.coerceIn(-1.0, 1.0)
         if (!started) {
             if (inp > 0.05) {
