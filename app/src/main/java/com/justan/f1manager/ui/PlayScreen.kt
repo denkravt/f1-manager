@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -100,6 +102,15 @@ private val HudGreen = Color(0xFF2E7D4F)
 private val HudRed = Color(0xFFC1432F)
 private val HudAmber = Color(0xFFC9952F)
 private val HudBlue = Color(0xFF2F6FB0)
+
+// Lap Rat-style THR/BRK slider palette
+private val SliderEdge = Color(0xFFD8D2C4)
+private val SliderTrack = Color(0xFFF0EBDF)
+private val SliderGreen = Color(0xFF5F7F5A)
+private val SliderRed = Color(0xFFCC420E)
+private val SliderBar = Color(0xFF1C211E)
+private val SliderKnob = Color(0xFFFAF7F0)
+private val SliderInk = Color(0xFF2C332E)
 
 private class InputController {
     var target: Float = 0f
@@ -686,19 +697,6 @@ fun PlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MapBg)
-            .pointerInput(spec) {
-                detectDragGestures(
-                    onDragStart = { input.dragging = true },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        if (session.phase == HotLapSession.Phase.RUNNING && countdown <= 0f) {
-                            input.target = (input.target - dragAmount.y / (size.height * 0.15f)).coerceIn(-1f, 1f)
-                        }
-                    },
-                    onDragEnd = { input.dragging = false; input.target = 0f },
-                    onDragCancel = { input.dragging = false; input.target = 0f }
-                )
-            }
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
@@ -834,6 +832,23 @@ fun PlayScreen(
                 }
             }
         }
+
+        // drag anywhere left of the slider = relative throttle/brake (full travel over 15% of screen height)
+        Box(
+            Modifier.matchParentSize().padding(end = 104.dp).pointerInput(spec) {
+                detectDragGestures(
+                    onDragStart = { input.dragging = true },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        if (session.phase == HotLapSession.Phase.RUNNING && countdown <= 0f) {
+                            input.target = (input.target - dragAmount.y / (size.height * 0.15f)).coerceIn(-1f, 1f)
+                        }
+                    },
+                    onDragEnd = { input.dragging = false; input.target = 0f },
+                    onDragCancel = { input.dragging = false; input.target = 0f }
+                )
+            }
+        )
 
         // ------------------------------------------------------------ HUD
         Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -975,10 +990,10 @@ fun PlayScreen(
                 }
             }
 
-            // throttle / brake slider (right edge)
+            // throttle / brake slider: lower-right, Lap Rat position; the thumb sits exactly under the finger
             ThrottleSlider(
-                input.value, running && countdown <= 0f,
-                Modifier.align(Alignment.CenterEnd).padding(end = 3.dp).width(52.dp).fillMaxHeight(0.52f)
+                input.value, running && countdown <= 0f, input,
+                Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 20.dp).width(96.dp).fillMaxHeight(0.42f)
             )
 
             // bottom-left driver card
@@ -1300,75 +1315,110 @@ private fun CornerGlyph(corner: Corner, geom: TrackGeometry, modifier: Modifier 
 }
 
 @Composable
-private fun ThrottleSlider(value: Float, enabled: Boolean, modifier: Modifier = Modifier) {
-    Box(modifier) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val radius = CornerRadius(w * 0.44f, w * 0.44f)
-            // capsule
-            drawRoundRect(HudBg, cornerRadius = radius, size = size)
-            drawRoundRect(Hairline, topLeft = Offset(0.75f, 0.75f), size = Size(w - 1.5f, h - 1.5f), cornerRadius = radius, style = Stroke(1.2.dp.toPx()))
-            val topPad = 34.dp.toPx()
-            val bottomPad = 34.dp.toPx()
-            val innerTop = topPad
-            val innerBottom = h - bottomPad
-            val mid = (innerTop + innerBottom) / 2f
-            val half = (innerBottom - innerTop) / 2f
-            val trackW = w * 0.32f
-            val trackX = (w - trackW) / 2f
-            drawRoundRect(
-                CreamDark, topLeft = Offset(trackX, innerTop), size = Size(trackW, innerBottom - innerTop),
-                cornerRadius = CornerRadius(trackW / 2f)
-            )
-            val v = value.coerceIn(-1f, 1f)
-            if (v > 0.01f) {
-                val hgt = half * v
-                drawRoundRect(
-                    HudGreen, topLeft = Offset(trackX, mid - hgt), size = Size(trackW, hgt + 1f),
-                    cornerRadius = CornerRadius(trackW / 2f)
-                )
-            } else if (v < -0.01f) {
-                val hgt = -half * v
-                drawRoundRect(
-                    HudRed, topLeft = Offset(trackX, mid), size = Size(trackW, hgt),
-                    cornerRadius = CornerRadius(trackW / 2f)
-                )
+private fun ThrottleSlider(value: Float, enabled: Boolean, input: InputController, modifier: Modifier = Modifier) {
+    // Touch anywhere on the wide right-hand strip: the thumb jumps straight under the finger and
+    // tracks its Y exactly (top = 100% throttle, centre = coast, bottom = 100% brake).
+    Box(
+        modifier.pointerInput(enabled) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (!enabled) return@awaitEachGesture
+                down.consume()
+                input.dragging = true
+                fun apply(y: Float) {
+                    val pad = 30.dp.toPx()
+                    val top = pad
+                    val bottom = size.height - pad
+                    val mid = (top + bottom) / 2f
+                    val half = ((bottom - top) / 2f).coerceAtLeast(1f)
+                    val v = ((mid - y) / half).coerceIn(-1f, 1f)
+                    input.target = v
+                    input.value = v            // no smoothing while the finger is on the slider
+                }
+                apply(down.position.y)
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    change.consume()
+                    apply(change.position.y)
+                }
+                input.dragging = false
+                input.target = 0f              // release = coast, thumb springs back to neutral
             }
-            // zero mark
-            drawLine(HudSoft.copy(alpha = 0.55f), Offset(w * 0.26f, mid), Offset(w * 0.74f, mid), strokeWidth = 1.5.dp.toPx())
-            // thumb
-            val ty = mid - half * v
-            val tw = w * 0.56f; val th = w * 0.32f
-            drawRoundRect(Color.Black.copy(alpha = 0.16f), topLeft = Offset((w - tw) / 2f + 1f, ty - th / 2f + 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f))
-            drawRoundRect(HudBg, topLeft = Offset((w - tw) / 2f, ty - th / 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f))
-            val thumbEdge = when {
-                value > 0.06f -> HudGreen
-                value < -0.06f -> HudRed
-                else -> HudInk.copy(alpha = 0.75f)
+        }
+    ) {
+        Box(
+            Modifier.align(Alignment.CenterEnd).padding(end = 34.dp).fillMaxHeight().width(48.dp)
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val radius = CornerRadius(w * 0.5f, w * 0.5f)
+                // soft shadow + ivory capsule with a hairline edge
+                drawRoundRect(
+                    Color.Black.copy(alpha = 0.10f),
+                    topLeft = Offset(1.5.dp.toPx(), 2.5.dp.toPx()),
+                    size = Size(w, h - 2.dp.toPx()), cornerRadius = radius
+                )
+                drawRoundRect(HudBg, cornerRadius = radius, size = size)
+                drawRoundRect(
+                    SliderEdge, topLeft = Offset(0.6f, 0.6f), size = Size(w - 1.2f, h - 1.2f),
+                    cornerRadius = radius, style = Stroke(1.1.dp.toPx())
+                )
+                val topPad = 30.dp.toPx()
+                val bottomPad = 30.dp.toPx()
+                val innerTop = topPad
+                val innerBottom = h - bottomPad
+                val mid = (innerTop + innerBottom) / 2f
+                val half = (innerBottom - innerTop) / 2f
+                val trackW = w * 0.56f
+                val trackX = (w - trackW) / 2f
+                // recessed pale track
+                drawRoundRect(
+                    SliderTrack, topLeft = Offset(trackX, innerTop), size = Size(trackW, innerBottom - innerTop),
+                    cornerRadius = CornerRadius(trackW * 0.26f)
+                )
+                val v = value.coerceIn(-1f, 1f)
+                // fill from neutral to the thumb: muted green up / vermilion down
+                if (v > 0.012f) {
+                    val hgt = half * v
+                    drawRoundRect(
+                        SliderGreen, topLeft = Offset(trackX, mid - hgt), size = Size(trackW, hgt + 1f),
+                        cornerRadius = CornerRadius(trackW * 0.26f)
+                    )
+                } else if (v < -0.012f) {
+                    val hgt = -half * v
+                    drawRoundRect(
+                        SliderRed, topLeft = Offset(trackX, mid), size = Size(trackW, hgt),
+                        cornerRadius = CornerRadius(trackW * 0.26f)
+                    )
+                }
+                // thumb: dark crossbar with a pale round knob resting on it (Lap Rat style)
+                val ty = mid - half * v
+                val barW = w * 0.82f
+                val barH = 5.dp.toPx()
+                drawRoundRect(
+                    SliderBar, topLeft = Offset((w - barW) / 2f, ty - barH / 2f),
+                    size = Size(barW, barH), cornerRadius = CornerRadius(barH / 2f)
+                )
+                val knobR = w * 0.215f
+                val knobY = ty - knobR * 0.78f
+                drawCircle(
+                    Color.Black.copy(alpha = 0.16f), radius = knobR,
+                    center = Offset(w / 2f + 1.dp.toPx(), knobY + 1.6.dp.toPx())
+                )
+                drawCircle(SliderKnob, radius = knobR, center = Offset(w / 2f, knobY))
+                drawCircle(SliderEdge, radius = knobR, center = Offset(w / 2f, knobY), style = Stroke(1.dp.toPx()))
             }
-            drawRoundRect(thumbEdge, topLeft = Offset((w - tw) / 2f, ty - th / 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f), style = Stroke(2.4.dp.toPx()))
-            drawLine(thumbEdge.copy(alpha = 0.8f), Offset(w / 2f - tw * 0.16f, ty), Offset(w / 2f + tw * 0.16f, ty), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-        }
-        Column(
-            Modifier.align(Alignment.TopCenter).padding(top = 5.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("THR", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (value > 0.01f) HudGreen else HudSoft, letterSpacing = 0.4.sp)
             Text(
-                if (value > 0.02f) "${(value * 100).toInt()}%" else " ",
-                fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudGreen
+                "THR", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = SliderInk,
+                letterSpacing = 0.5.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
             )
-        }
-        Column(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
             Text(
-                if (value < -0.02f) "${(-value * 100).toInt()}%" else " ",
-                fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudRed
+                "BRK", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = SliderInk,
+                letterSpacing = 0.5.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
             )
-            Text("BRK", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (value < -0.01f) HudRed else HudSoft, letterSpacing = 0.4.sp)
         }
     }
 }
