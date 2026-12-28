@@ -4,6 +4,7 @@ import com.justan.f1manager.data.Circuit
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -26,29 +27,54 @@ class TrackGeometry(val def: Circuit) {
     val lineCurv: DoubleArray
 
     init {
-        // 1. dense Catmull-Rom through the control points (closed loop)
-        val pts = def.points
-        val m = pts.size
+        // 1. dense closed polyline: real circuit outline when available, else Catmull-Rom through control points
         val denseX = ArrayList<Double>()
         val denseY = ArrayList<Double>()
-        val sub = 40
-        for (i in 0 until m) {
-            val p0 = pts[(i - 1 + m) % m]
-            val p1 = pts[i]
-            val p2 = pts[(i + 1) % m]
-            val p3 = pts[(i + 2) % m]
-            for (s in 0 until sub) {
-                val t = s.toDouble() / sub
-                val t2 = t * t
-                val t3 = t2 * t
-                val cx = 0.5 * (2 * p1.first + (-p0.first + p2.first) * t +
-                        (2 * p0.first - 5 * p1.first + 4 * p2.first - p3.first) * t2 +
-                        (-p0.first + 3 * p1.first - 3 * p2.first + p3.first) * t3)
-                val cy = 0.5 * (2 * p1.second + (-p0.second + p2.second) * t +
-                        (2 * p0.second - 5 * p1.second + 4 * p2.second - p3.second) * t2 +
-                        (-p0.second + 3 * p1.second - 3 * p2.second + p3.second) * t3)
-                denseX.add(cx)
-                denseY.add(cy)
+        val outline = CIRCUIT_OUTLINES[def.id]
+        if (outline != null) {
+            val raw = outline.trim().split(' ')
+            var px = DoubleArray(raw.size) { val c = raw[it].split(','); c[0].toDouble() }
+            var py = DoubleArray(raw.size) { val c = raw[it].split(','); c[1].toDouble() }
+            // closed Chaikin corner cutting: turns the surveyed polyline into smooth, drivable corners
+            repeat(2) {
+                val nx = DoubleArray(px.size * 2)
+                val ny = DoubleArray(py.size * 2)
+                for (i in px.indices) {
+                    val j = (i + 1) % px.size
+                    nx[2 * i] = 0.75 * px[i] + 0.25 * px[j]
+                    ny[2 * i] = 0.75 * py[i] + 0.25 * py[j]
+                    nx[2 * i + 1] = 0.25 * px[i] + 0.75 * px[j]
+                    ny[2 * i + 1] = 0.25 * py[i] + 0.75 * py[j]
+                }
+                px = nx
+                py = ny
+            }
+            for (i in px.indices) {
+                denseX.add(px[i])
+                denseY.add(py[i])
+            }
+        } else {
+            val pts = def.points
+            val m = pts.size
+            val sub = 40
+            for (i in 0 until m) {
+                val p0 = pts[(i - 1 + m) % m]
+                val p1 = pts[i]
+                val p2 = pts[(i + 1) % m]
+                val p3 = pts[(i + 2) % m]
+                for (s in 0 until sub) {
+                    val t = s.toDouble() / sub
+                    val t2 = t * t
+                    val t3 = t2 * t
+                    val cx = 0.5 * (2 * p1.first + (-p0.first + p2.first) * t +
+                            (2 * p0.first - 5 * p1.first + 4 * p2.first - p3.first) * t2 +
+                            (-p0.first + 3 * p1.first - 3 * p2.first + p3.first) * t3)
+                    val cy = 0.5 * (2 * p1.second + (-p0.second + p2.second) * t +
+                            (2 * p0.second - 5 * p1.second + 4 * p2.second - p3.second) * t2 +
+                            (-p0.second + 3 * p1.second - 3 * p2.second + p3.second) * t3)
+                    denseX.add(cx)
+                    denseY.add(cy)
+                }
             }
         }
         val dn = denseX.size
@@ -283,6 +309,53 @@ object ReferenceDriver {
                 lastCross = t
                 if (out.size >= laps) return out
             }
+        }
+        return out
+    }
+
+    /** Cumulative time by sample index for a flying lap at the reference driver's speed profile (size n+1, seconds). */
+    fun flyingCumTimes(track: Track, perf: CarPerf): DoubleArray {
+        val g = track.geom
+        val profile = speedProfile(track, perf)
+        val out = DoubleArray(g.n + 1)
+        for (i in 0 until g.n) {
+            out[i + 1] = out[i] + g.ds / max(profile[i], 4.0)
+        }
+        return out
+    }
+
+    /** Cumulative time by sample index for a standing-start lap driven by the reference driver (size n+1). */
+    fun standingCumTimes(track: Track, perf: CarPerf, maxTime: Double = 600.0): DoubleArray {
+        val g = track.geom
+        val n = g.n
+        val out = DoubleArray(n + 1)
+        val profile = speedProfile(track, perf)
+        val sim = CarSim(track, perf)
+        val dt = 0.01
+        var t = 0.0
+        var idx = 1
+        var ok = false
+        while (t < maxTime && idx <= n) {
+            val input = control(track, profile, sim.s, sim.v)
+            sim.step(input, dt)
+            t += dt
+            if (sim.pendingCrash) break
+            if (sim.lapCrossed) {
+                val tCross = t - sim.s / max(sim.v, 1.0)
+                while (idx <= n) { out[idx] = tCross; idx++ }
+                ok = true
+                break
+            }
+            while (idx <= n - 1 && sim.s >= idx * g.ds) {
+                out[idx] = t - (sim.s - idx * g.ds) / max(sim.v, 1.0)
+                idx++
+            }
+        }
+        if (!ok) {
+            // fall back to flying times plus a typical launch penalty
+            val fly = flyingCumTimes(track, perf)
+            val loss = standingLoss(track)
+            for (i in 0..n) out[i] = fly[i] + loss * i / n
         }
         return out
     }

@@ -2,6 +2,7 @@ package com.justan.f1manager.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -9,14 +10,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -38,37 +43,62 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.justan.f1manager.data.GameData
 import com.justan.f1manager.sim.CareerSim
 import com.justan.f1manager.sim.EventKind
 import com.justan.f1manager.sim.HotLapSession
+import com.justan.f1manager.sim.ReferenceDriver
 import com.justan.f1manager.sim.SessionMode
 import com.justan.f1manager.sim.Track
+import com.justan.f1manager.sim.TrackGeometry
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sign
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
 
 private const val FIXED_DT = 0.01
-private val HudBg = Color(0xE60E1410)
-private val TrackGrass = Color(0xFF26372B)
-private val TrackSand = Color(0xFFBFAE8B)
-private val TrackAsphalt = Color(0xFF3B3D3C)
-private val TrackEdge = Color(0xFFF1EDE2)
-private val TrackLine = Color(0xFFE8B44E)
+private const val COUNTDOWN_START = 2.4f
+
+// Lap Rat-flavoured map palette, warmed slightly to sit next to the game's cream UI
+private val MapBg = Color(0xFFD6D2C9)
+private val MapVerge = Color(0xFFC5C1B8)
+private val MapRunoff = Color(0xFFA9A59D)
+private val MapAsphalt = Color(0xFF7D7E7B)
+private val MapWhite = Color(0xFFF7F4EC)
+private val MapDark = Color(0xFF23272A)
+private val MapKerbRed = Color(0xFFC33F36)
+private val MapPaintRed = Color(0xFFA83A31)
+private val MapPaintBlue = Color(0xFF27456F)
+private val MapLine = Color(0xFF2FB1AE)
+private val MapBarrier = Color(0xFFB0413A)
+private val MapNavy = Color(0xFF1E2A3A)
+private val MapNavy2 = Color(0xFF2C3A4B)
+
+private val HudBg = Color(0xF7FCFAF5)
+private val HudInk = Color(0xFF1B211C)
+private val HudSoft = Color(0xFF6B7268)
+private val HudGreen = Color(0xFF2E7D4F)
+private val HudRed = Color(0xFFC1432F)
+private val HudAmber = Color(0xFFC9952F)
+private val HudBlue = Color(0xFF2F6FB0)
 
 private class InputController {
     var target: Float = 0f
@@ -82,93 +112,303 @@ private class InputController {
     }
 }
 
-private data class CurbSeg(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val color: Color)
+private data class Seg(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val color: Color, val w: Float)
 
-private class TrackPaths(
+private class Corner(val num: Int, val entryS: Double, val exitS: Double, val dir: Int, val startIdx: Int, val lenIdx: Int)
+
+private class Board(val x: Float, val y: Float, val tx: Float, val ty: Float, val label: String)
+
+private class TrackWorld(
     val center: Path,
     val line: Path,
-    val curbs: List<CurbSeg>,
-    val startA: Offset,
-    val startB: Offset,
+    val curbs: List<Seg>,
+    val paint: List<Pair<Path, Color>>,
+    val buildings: List<Pair<Path, Color>>,
+    val checker: List<Pair<Path, Color>>,
+    val boards: List<Board>,
+    val corners: List<Corner>,
+    val refStand: DoubleArray,
+    val refFly: DoubleArray,
     val mini: Path,
     val midX: Double,
     val midY: Double,
-    val span: Double
+    val span: Double,
+    val ds: Double,
+    val n: Int,
+    val totalLen: Double
 ) {
-    fun miniPoint(x: Double, y: Double): Offset {
-        val nx = 0.5 + (x - midX) / span * 0.84
-        val ny = 0.5 + (y - midY) / span * 0.84
-        return Offset(nx.toFloat(), ny.toFloat())
+    fun refAt(flying: Boolean, s: Double): Double {
+        val arr = if (flying) refFly else refStand
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        val f = (ss / ds).coerceIn(0.0, n.toDouble())
+        val i = f.toInt().coerceAtMost(n - 1)
+        val t = f - i
+        return arr[i] + (arr[i + 1] - arr[i]) * t
+    }
+
+    fun miniPoint(x: Double, y: Double): Offset =
+        Offset((0.5 + (x - midX) / span).toFloat(), (0.5 + (y - midY) / span).toFloat())
+
+    /** Nearest corner ahead (or the one you are currently in); null if the track has no detected corners. */
+    fun nextCorner(s: Double): Pair<Corner, Double>? {
+        if (corners.isEmpty()) return null
+        for (c in corners) {
+            val inside = if (c.exitS <= totalLen) (s >= c.entryS && s <= c.exitS)
+            else (s >= c.entryS || s <= c.exitS - totalLen)
+            if (inside) return c to 0.0
+        }
+        var best: Corner? = null
+        var bestD = Double.MAX_VALUE
+        for (c in corners) {
+            var d = c.entryS - s
+            if (d < 0) d += totalLen
+            if (d < bestD) { bestD = d; best = c }
+        }
+        return best?.let { it to bestD }
     }
 }
 
-private fun buildPaths(track: Track): TrackPaths {
-    val g = track.geom
-    val center = Path()
-    val line = Path()
-    for (k in 0 until g.n) {
-        val lx = g.x[k] - sin(g.heading[k]) * g.lineOff[k]
-        val ly = g.y[k] + cos(g.heading[k]) * g.lineOff[k]
-        if (k == 0) {
-            center.moveTo(g.x[k].toFloat(), g.y[k].toFloat())
-            line.moveTo(lx.toFloat(), ly.toFloat())
-        } else {
-            center.lineTo(g.x[k].toFloat(), g.y[k].toFloat())
-            line.lineTo(lx.toFloat(), ly.toFloat())
+private fun quadPath(p: FloatArray): Path {
+    val path = Path()
+    path.moveTo(p[0], p[1]); path.lineTo(p[2], p[3]); path.lineTo(p[4], p[5]); path.lineTo(p[6], p[7]); path.close()
+    return path
+}
+
+private fun detectCorners(g: TrackGeometry): List<Corner> {
+    val n = g.n
+    val active = BooleanArray(n) { abs(g.curv[it]) > 0.0050 }
+    val gap = 10
+    val raw = ArrayList<IntArray>()
+    var k = 0
+    while (k < n) {
+        if (!active[k]) { k++; continue }
+        var end = k
+        var j = k
+        while (j < n) {
+            if (active[j]) { end = j; j++; continue }
+            var look = j
+            while (look < n && look - j <= gap && !active[look]) look++
+            if (look < n && look - j <= gap && active[look]) { j = look; continue }
+            break
+        }
+        raw.add(intArrayOf(k, end))
+        k = end + 1
+    }
+    if (raw.size >= 2) {
+        val first = raw.first()
+        val last = raw.last()
+        if (last[1] >= n - 1 - gap && first[0] <= gap) {
+            first[0] = first[0] - n
+            raw.removeAt(raw.size - 1)
         }
     }
-    center.close()
-    line.close()
-    val curbs = ArrayList<CurbSeg>()
-    val red = Color(0xFFD6473A)
-    val white = Color(0xFFF2EFE7)
-    val edge = g.halfWidth - 0.35
+    val out = ArrayList<Corner>()
+    var num = 1
+    for (r in raw) {
+        val startIdx = r[0]
+        val endIdx = r[1]
+        val len = endIdx - startIdx + 1
+        if (len < 4) continue
+        var sum = 0.0
+        for (t in 0..len step 2) sum += g.curv[((startIdx + t) % n + n) % n]
+        if (abs(sum) < 0.004) continue
+        val entryS = (((startIdx % n) + n) % n) * g.ds
+        val exitS = entryS + (len - 1) * g.ds
+        out.add(Corner(num, entryS, exitS, sign(sum).toInt(), startIdx, len))
+        num++
+    }
+    out.sortBy { it.entryS }
+    // re-number after sort
+    return out.mapIndexed { i, c -> Corner(i + 1, c.entryS, c.exitS, c.dir, c.startIdx, c.lenIdx) }
+}
+
+private fun buildWorld(spec: SessionSpec): TrackWorld {
+    val g = spec.track.geom
+    val n = g.n
+    val totalLen = g.totalLen
+    val center = Path()
+    val lineP = Path()
+    for (k in 0 until n) {
+        if (k == 0) center.moveTo(g.x[k].toFloat(), g.y[k].toFloat()) else center.lineTo(g.x[k].toFloat(), g.y[k].toFloat())
+        val lx = g.x[k] - sin(g.heading[k]) * g.lineOff[k]
+        val ly = g.y[k] + cos(g.heading[k]) * g.lineOff[k]
+        if (k == 0) lineP.moveTo(lx.toFloat(), ly.toFloat()) else lineP.lineTo(lx.toFloat(), ly.toFloat())
+    }
+    center.close(); lineP.close()
+
+    // kerbs at corners
+    val curbs = ArrayList<Seg>()
     var k = 0
-    while (k < g.n) {
-        if (abs(g.curv[k]) > 0.007) {
-            val k2 = (k + 2) % g.n
-            val col = if ((k / 2) % 2 == 0) red else white
+    while (k < n) {
+        if (abs(g.curv[k]) > 0.004) {
+            val k2 = (k + 2) % n
+            val col = if ((k / 2) % 2 == 0) MapKerbRed else MapWhite
+            val edge = g.halfWidth + 0.30
             for (side in doubleArrayOf(-1.0, 1.0)) {
-                val n1x = -sin(g.heading[k]); val n1y = cos(g.heading[k])
-                val n2x = -sin(g.heading[k2]); val n2y = cos(g.heading[k2])
                 curbs.add(
-                    CurbSeg(
-                        (g.x[k] + n1x * side * edge).toFloat(), (g.y[k] + n1y * side * edge).toFloat(),
-                        (g.x[k2] + n2x * side * edge).toFloat(), (g.y[k2] + n2y * side * edge).toFloat(),
-                        col
+                    Seg(
+                        (g.x[k] - sin(g.heading[k]) * edge * side).toFloat(),
+                        (g.y[k] + cos(g.heading[k]) * edge * side).toFloat(),
+                        (g.x[k2] - sin(g.heading[k2]) * edge * side).toFloat(),
+                        (g.y[k2] + cos(g.heading[k2]) * edge * side).toFloat(),
+                        col, 1.15f
                     )
                 )
             }
         }
         k += 2
     }
-    val sa = g.centerPoint(0.0, -g.halfWidth)
-    val sb = g.centerPoint(0.0, g.halfWidth)
+
+    // painted run-off on the outside of corners: one continuous strip per corner (red, occasional blue)
+    val paintRuns = ArrayList<Pair<Path, Color>>()
+    val paintLat = g.halfWidth + (g.runoff + 0.4) * 0.5
+    var runStart = -1
+    var runIdx = 0
+    for (k in 0..n) {
+        val active = k < n && abs(g.curv[k]) > 0.0045
+        if (active && runStart < 0) runStart = k
+        if (!active && runStart >= 0) {
+            val s0 = runStart
+            val s1 = k - 1
+            val side = -sign(g.curv[((s0 + s1) / 2) % n])
+            val path = Path()
+            var first = true
+            for (t in (s0 - 3)..(s1 + 3)) {
+                val idx = ((t % n) + n) % n
+                val px = (g.x[idx] - sin(g.heading[idx]) * paintLat * side).toFloat()
+                val py = (g.y[idx] + cos(g.heading[idx]) * paintLat * side).toFloat()
+                if (first) { path.moveTo(px, py); first = false } else path.lineTo(px, py)
+            }
+            paintRuns.add(path to (if (runIdx % 4 == 3) MapPaintBlue else MapPaintRed))
+            runIdx++
+            runStart = -1
+        }
+    }
+
+    // deterministic block scenery off the track
+    val rng = Random(spec.circuit.id.hashCode() * 31 + 7)
+    val buildings = ArrayList<Pair<Path, Color>>()
+    var tries = 0
+    while (buildings.size < 30 && tries < 400) {
+        tries++
+        val si = rng.nextInt(n)
+        val side = if (rng.nextBoolean()) 1.0 else -1.0
+        val off = g.halfWidth + g.runoff + 14.0 + rng.nextDouble() * 60.0
+        val cx = g.x[si] - sin(g.heading[si]) * side * off
+        val cy = g.y[si] + cos(g.heading[si]) * side * off
+        val w = 9.0 + rng.nextDouble() * 24.0
+        val h = 7.0 + rng.nextDouble() * 15.0
+        val clear = g.halfWidth + g.runoff + 5.0 + max(w, h) * 0.5
+        var ok = true
+        var j = 0
+        while (j < n && ok) {
+            val dx = g.x[j] - cx; val dy = g.y[j] - cy
+            if (dx * dx + dy * dy < clear * clear) ok = false
+            j += 5
+        }
+        if (!ok) continue
+        val tx = cos(g.heading[si]); val ty = sin(g.heading[si])
+        val nx = -ty; val ny = tx
+        val hw = w / 2; val hh = h / 2
+        buildings.add(
+            quadPath(
+                floatArrayOf(
+                    (cx + tx * hw + nx * hh).toFloat(), (cy + ty * hw + ny * hh).toFloat(),
+                    (cx - tx * hw + nx * hh).toFloat(), (cy - ty * hw + ny * hh).toFloat(),
+                    (cx - tx * hw - nx * hh).toFloat(), (cy - ty * hw - ny * hh).toFloat(),
+                    (cx + tx * hw - nx * hh).toFloat(), (cy + ty * hw - ny * hh).toFloat()
+                )
+            ) to (if (rng.nextInt(4) == 0) MapNavy2 else MapNavy)
+        )
+    }
+
+    // start/finish chequer band
+    val checker = ArrayList<Pair<Path, Color>>()
+    run {
+        val h0 = g.heading[0]
+        val tx = cos(h0); val ty = sin(h0); val nx = -ty; val ny = tx
+        val cols = 14
+        val cw = g.halfWidth * 2 / cols
+        for (row in -1..0) {
+            for (col in 0 until cols) {
+                val l0 = -g.halfWidth + col * cw
+                val l1 = l0 + cw
+                val s0 = row * 0.8
+                val s1 = s0 + 0.8
+                checker.add(
+                    quadPath(
+                        floatArrayOf(
+                            (g.x[0] + tx * s0 + nx * l0).toFloat(), (g.y[0] + ty * s0 + ny * l0).toFloat(),
+                            (g.x[0] + tx * s1 + nx * l0).toFloat(), (g.y[0] + ty * s1 + ny * l0).toFloat(),
+                            (g.x[0] + tx * s1 + nx * l1).toFloat(), (g.y[0] + ty * s1 + ny * l1).toFloat(),
+                            (g.x[0] + tx * s0 + nx * l1).toFloat(), (g.y[0] + ty * s0 + ny * l1).toFloat()
+                        )
+                    ) to if ((row + col) % 2 == 0) MapWhite else MapDark
+                )
+            }
+        }
+    }
+
+    val corners = detectCorners(g)
+
+    // 300 / 200 / 100 braking boards before every corner, both sides
+    val boards = ArrayList<Board>()
+    for (c in corners) {
+        for (d in intArrayOf(300, 200, 100)) {
+            val sb = c.entryS - d
+            if (sb < 0) continue
+            val s = sb % totalLen
+            val (px, py) = g.centerPoint(s, 0.0)
+            val h = g.headingAt(s)
+            val btx = cos(h); val bty = sin(h)
+            for (side in doubleArrayOf(-1.0, 1.0)) {
+                val lat = side * (g.halfWidth + 2.7)
+                boards.add(Board((px - sin(h) * lat).toFloat(), (py + cos(h) * lat).toFloat(), btx.toFloat(), bty.toFloat(), "$d"))
+            }
+        }
+    }
+
+    // reference pace (standing + flying) scaled so the perfect standing lap equals the player's target
+    val stand = ReferenceDriver.standingCumTimes(spec.track, spec.perf)
+    val fly = ReferenceDriver.flyingCumTimes(spec.track, spec.perf)
+    val kRef = if (stand[n] > 0.5) spec.targetLap / stand[n] else 1.0
+    val refStand = DoubleArray(n + 1) { stand[it] * kRef }
+    val refFly = DoubleArray(n + 1) { fly[it] * kRef }
+
     val minX = g.x.min(); val maxX = g.x.max(); val minY = g.y.min(); val maxY = g.y.max()
+    val span = max(maxX - minX, maxY - minY) * 1.14
     val midX = (minX + maxX) / 2; val midY = (minY + maxY) / 2
-    val span = max(maxX - minX, maxY - minY).coerceAtLeast(1.0)
     val mini = Path()
     var first = true
     k = 0
-    while (k < g.n) {
-        val nx = 0.5 + (g.x[k] - midX) / span * 0.84
-        val ny = 0.5 + (g.y[k] - midY) / span * 0.84
-        if (first) { mini.moveTo(nx.toFloat(), ny.toFloat()); first = false } else mini.lineTo(nx.toFloat(), ny.toFloat())
-        k += 4
+    while (k < n) {
+        val nxm = (0.5 + (g.x[k] - midX) / span).toFloat() * 100f
+        val nym = (0.5 + (g.y[k] - midY) / span).toFloat() * 100f
+        if (first) { mini.moveTo(nxm, nym); first = false } else mini.lineTo(nxm, nym)
+        k += 3
     }
     mini.close()
-    return TrackPaths(
-        center, line, curbs,
-        Offset(sa.first.toFloat(), sa.second.toFloat()),
-        Offset(sb.first.toFloat(), sb.second.toFloat()),
-        mini, midX, midY, span
+
+    return TrackWorld(
+        center, lineP, curbs, paintRuns, buildings, checker, boards, corners,
+        refStand, refFly, mini, midX, midY, span, g.ds, n, totalLen
     )
 }
+
+// ------------------------------------------------------------------ small helpers
 
 private fun clockText(t: Double): String {
     val s = t.coerceAtLeast(0.0)
     return "%d:%02d".format((s / 60).toInt(), (s % 60).toInt())
 }
+
+private fun fmtLap(t: Double): String {
+    val s = t.coerceAtLeast(0.0)
+    return "%d:%06.3f".format((s / 60).toInt(), s - (s / 60).toInt() * 60)
+}
+
+private fun fmtDelta(d: Double): String = (if (d >= 0) "+" else "−") + "%.3f".format(abs(d))
 
 private fun gearFor(v: Double): Int {
     val kmh = v * 3.6
@@ -183,6 +423,30 @@ private fun gearFor(v: Double): Int {
         else -> 8
     }
 }
+
+private fun ordinal(n: Int): String = when {
+    n % 100 in 11..13 -> "${n}th"
+    n % 10 == 1 -> "${n}st"
+    n % 10 == 2 -> "${n}nd"
+    n % 10 == 3 -> "${n}rd"
+    else -> "${n}th"
+}
+
+private val PACE_OFFSETS = doubleArrayOf(0.980, 0.985, 0.989, 0.992, 0.995, 0.997, 0.999)
+
+private fun pacePosition(expectedLap: Double, projected: Double): Int {
+    var pos = 1
+    for (f in PACE_OFFSETS) if (expectedLap * f < projected) pos++
+    return pos
+}
+
+private fun HotLapSession.useFlying(): Boolean =
+    mode == SessionMode.QUALIFYING || laps.isNotEmpty()
+
+private class Popup(val title: String, val time: String, val delta: String?, val good: Boolean, val note: String? = null)
+private class Toast(val title: String, val sub: String, val color: Color)
+
+// ------------------------------------------------------------------ screen
 
 @Composable
 fun PlayScreen(
@@ -201,80 +465,152 @@ fun PlayScreen(
         ).also { it.begin() }
     }
     val input = remember(spec) { InputController() }
-    var tick by remember { mutableIntStateOf(0) }
-    var alertText by remember { mutableStateOf("") }
-    var alertKind by remember { mutableStateOf(EventKind.LAP) }
-    var alertFrames by remember { mutableIntStateOf(0) }
-    var showAbort by remember { mutableStateOf(false) }
-    val paths = remember(spec) { buildPaths(spec.track) }
-    val teamColor = Color(GameData.teamById[spec.teamId]?.color ?: 0xFF1F5A3D)
+    val world = remember(spec) { buildWorld(spec) }
     val geom = spec.track.geom
+    val teamColor = Color(GameData.teamById[spec.teamId]?.color ?: 0xFF1F5A3D)
 
-    // White status-bar icons while driving on the dark track; restored on exit.
-    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        val window = activity?.window
-        if (window != null) {
-            val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-            controller.isAppearanceLightStatusBars = false
-            onDispose { controller.isAppearanceLightStatusBars = true }
-        } else {
-            onDispose { }
-        }
+    var tick by remember { mutableIntStateOf(0) }
+    var fastForward by remember { mutableStateOf(false) }
+    var showAbort by remember { mutableStateOf(false) }
+    var countdown by remember { mutableFloatStateOf(COUNTDOWN_START) }
+    var toast by remember { mutableStateOf<Toast?>(null) }
+    var toastLeft by remember { mutableFloatStateOf(0f) }
+    var sectorPop by remember { mutableStateOf<Popup?>(null) }
+    var sectorLeft by remember { mutableFloatStateOf(0f) }
+    var lapPop by remember { mutableStateOf<Popup?>(null) }
+    var lapLeft by remember { mutableFloatStateOf(0f) }
+
+    fun resetForAttempt() {
+        input.value = 0f; input.target = 0f; input.dragging = false
+        countdown = COUNTDOWN_START
+        toast = null; toastLeft = 0f
+        sectorPop = null; sectorLeft = 0f
+        lapPop = null; lapLeft = 0f
     }
 
     LaunchedEffect(session) {
         var last = System.nanoTime()
         var acc = 0.0
         var consumed = 0
-        var frames = 0
+        var offShown = 0
+        val sim = session.sim
         while (true) {
             withFrameNanos { now ->
                 val dt = ((now - last) / 1_000_000_000.0).coerceIn(0.0, 0.05)
                 last = now
+                if (toastLeft > 0f) toastLeft -= dt.toFloat()
+                if (sectorLeft > 0f) sectorLeft -= dt.toFloat()
+                if (lapLeft > 0f) lapLeft -= dt.toFloat()
+
                 if (session.phase == HotLapSession.Phase.RUNNING) {
-                    input.update(dt.toFloat())
-                    acc += dt
-                    var guard = 0
-                    while (acc >= FIXED_DT && guard < 10 && session.phase == HotLapSession.Phase.RUNNING) {
-                        session.step(input.value.toDouble(), FIXED_DT)
-                        acc -= FIXED_DT
-                        guard++
+                    if (countdown > 0f) {
+                        countdown -= dt.toFloat()
+                        input.target = 0f; input.dragging = false
+                        input.update(dt.toFloat())
+                    } else {
+                        input.update(dt.toFloat())
+                        val mul = if (fastForward) 2.0 else 1.0
+                        acc += dt * mul
+                        var guard = 0
+                        while (acc >= FIXED_DT && guard < 24 && session.phase == HotLapSession.Phase.RUNNING) {
+                            val before = sim.s
+                            val lapCountBefore = session.laps.size
+                            session.step(input.value.toDouble(), FIXED_DT)
+                            if (session.started && session.laps.size == lapCountBefore && session.phase == HotLapSession.Phase.RUNNING) {
+                                for (k in 0..1) {
+                                    val b = world.totalLen * (k + 1) / 3.0
+                                    if (before < b && sim.s >= b) {
+                                        val ref = world.refAt(session.useFlying(), b)
+                                        val d = session.lapClock - ref
+                                        sectorPop = Popup("S${k + 1}", fmtLap(session.lapClock), fmtDelta(d), d <= 0.0)
+                                        sectorLeft = 2.4f
+                                    }
+                                }
+                            }
+                            acc -= FIXED_DT
+                            guard++
+                        }
+                        if (session.phase != HotLapSession.Phase.RUNNING) acc = 0.0
                     }
-                    if (session.phase != HotLapSession.Phase.RUNNING) acc = 0.0
                 } else {
-                    input.target = 0f
-                    input.dragging = false
+                    input.target = 0f; input.dragging = false
                     input.update(dt.toFloat())
+                    acc = 0.0
                 }
+
                 while (consumed < session.events.size) {
                     val ev = session.events[consumed++]
-                    alertText = ev.message
-                    alertKind = ev.kind
-                    frames = 120
+                    when (ev.kind) {
+                        EventKind.OFF_TRACK -> {
+                            offShown++
+                            toast = Toast(
+                                "TRACK LIMITS ×$offShown",
+                                if (offShown >= 3) "+3.0s PENALTY · NEXT LAP" else "LAP STILL COUNTS · 3 = +3.0s",
+                                if (offShown >= 3) HudRed else HudInk
+                            )
+                            toastLeft = 2.4f
+                        }
+                        EventKind.PENALTY -> {
+                            toast = Toast("TRACK LIMITS ×3", "+3.0 SEC PENALTY ADDED", HudRed)
+                            toastLeft = 2.4f
+                            offShown = 0
+                        }
+                        EventKind.LOCKUP -> {
+                            toast = Toast("LOCK-UP", "Ease off the brake — wheels locked", HudAmber)
+                            toastLeft = 1.4f
+                        }
+                        EventKind.CRASH -> {
+                            toast = Toast("CRASH", "Into the wall", HudRed)
+                            toastLeft = 2.0f
+                        }
+                        EventKind.LAP -> {
+                            if (session.mode != SessionMode.QUALIFYING) {
+                                val rec = session.laps.last()
+                                val best = session.laps.minOf { it.time } >= rec.time - 1e-9
+                                lapPop = Popup(
+                                    "LAP ${session.laps.size}" + (if (best) " · BEST" else ""),
+                                    fmtLap(rec.time), null, true,
+                                    if (rec.penalty > 0) "+%.1fs track limits".format(rec.penalty) else null
+                                )
+                                lapLeft = 2.4f
+                            }
+                        }
+                        else -> {}
+                    }
                 }
-                if (frames > 0) frames--
-                alertFrames = frames
                 tick++
             }
         }
     }
 
     val sim = session.sim
-    val t = tick // read to subscribe to frame updates
+    val t = tick
+    val running = session.phase == HotLapSession.Phase.RUNNING
+    val started = session.started
+    val flying = session.useFlying()
+    val expectedLap = world.refAt(flying, world.totalLen)
+    val liveDelta = if (running && started) session.lapClock - world.refAt(flying, sim.s) else 0.0
+    val projected = expectedLap + liveDelta
+    val pacePos = pacePosition(expectedLap, projected)
+    val livePos = if (spec.mode == SessionMode.RACE) {
+        if (session.laps.isEmpty()) spec.playerGridPos
+        else CareerSim.liveRacePosition(spec.raceOpponents, session.totalTime(), session.laps.size)
+    } else pacePos
+
+    val carX = geom.carPoint(sim.s, sim.lat).first
+    val carY = geom.carPoint(sim.s, sim.lat).second
+    val head = geom.headingAt(sim.s) + atan2(sim.latVel, max(sim.v, 5.0))
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(TrackGrass)
+            .background(MapBg)
             .pointerInput(spec) {
                 detectDragGestures(
                     onDragStart = { input.dragging = true },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        if (session.phase == HotLapSession.Phase.RUNNING) {
-                            // Relative drag: slide up to add throttle, slide down to brake.
-                            // Works from wherever the thumb lands, with full travel in both directions.
+                        if (session.phase == HotLapSession.Phase.RUNNING && countdown <= 0f) {
                             input.target = (input.target - dragAmount.y / (size.height * 0.15f)).coerceIn(-1f, 1f)
                         }
                     },
@@ -283,332 +619,218 @@ fun PlayScreen(
                 )
             }
     ) {
-        val carX = geom.carPoint(sim.s, sim.lat).first
-        val carY = geom.carPoint(sim.s, sim.lat).second
-
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            drawRect(TrackGrass)
-            val head = geom.headingAt(sim.s) + atan2(sim.latVel, max(sim.v, 5.0))
-            val camScale = w / 200f
-            val fx = w * 0.46f
-            val fy = h * 0.63f
+            drawRect(MapBg)
+
+            // faint verge band tint for depth
+            drawRect(MapVerge.copy(alpha = 0.35f), topLeft = Offset.Zero, size = Size(w, h))
+
+            val camScale = w / 80f                       // ~4.5 dp per metre at 360 dp wide
+            val fx = w * 0.42f
+            val fy = h * 0.585f
             val rotDeg = (-Math.toDegrees(head) - 90.0).toFloat()
+
             withTransform({
                 translate(fx, fy)
                 rotate(rotDeg, pivot = Offset.Zero)
                 scale(camScale, camScale, pivot = Offset.Zero)
                 translate(-carX.toFloat(), -carY.toFloat())
             }) {
-                drawPath(
-                    paths.center, TrackSand,
-                    style = Stroke(width = ((geom.halfWidth + geom.runoff) * 2 + 1.5).toFloat(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                drawPath(
-                    paths.center, TrackEdge,
-                    style = Stroke(width = (geom.halfWidth * 2 + 0.7).toFloat(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                drawPath(
-                    paths.center, TrackAsphalt,
-                    style = Stroke(width = (geom.halfWidth * 2 - 0.3).toFloat(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                for (c in paths.curbs) drawLine(c.color, Offset(c.x1, c.y1), Offset(c.x2, c.y2), strokeWidth = 1.25f, cap = StrokeCap.Round)
-                drawPath(
-                    paths.line, TrackLine.copy(alpha = 0.50f),
-                    style = Stroke(
-                        width = 0.30f, cap = StrokeCap.Round, join = StrokeJoin.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.4f, 3.4f), 0f)
-                    )
-                )
-                drawLine(Color(0xFFF7F4EC), paths.startA, paths.startB, strokeWidth = 1.0f)
+                val hw = geom.halfWidth.toFloat()
+                val runoff = geom.runoff.toFloat()
+                val corridor = (hw + runoff) * 2f
+
+                // barrier rim + concrete run-off corridor
+                drawPath(world.center, MapBarrier, style = Stroke(corridor + 0.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(world.center, MapRunoff, style = Stroke(corridor, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                // painted run-off strips at corners
+                val paintW = (geom.runoff * 0.92).toFloat()
+                for ((path, col) in world.paint) {
+                    drawPath(path, col.copy(alpha = 0.94f), style = Stroke(paintW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+                // scenery blocks
+                for ((path, col) in world.buildings) drawPath(path, col.copy(alpha = 0.88f))
+                // track edge (white line under asphalt)
+                drawPath(world.center, MapWhite, style = Stroke(hw * 2f + 0.55f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(world.center, MapAsphalt, style = Stroke(hw * 2f - 0.25f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                // start/finish chequer
+                for ((path, col) in world.checker) drawPath(path, col)
+                // kerbs
+                for (c in world.curbs) drawLine(c.color, Offset(c.x1, c.y1), Offset(c.x2, c.y2), strokeWidth = c.w, cap = StrokeCap.Butt)
+                // racing line
+                drawPath(world.line, MapLine.copy(alpha = 0.82f), style = Stroke(0.32f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                // braking boards
+                for (b in world.boards) drawBoard(b)
             }
 
-            // car, drawn in screen space at the camera focus (kept readable on small screens)
-            val carLen = max(5.2f * camScale * 2.3f, 32.dp.toPx())
-            val carW = carLen * (2.3f / 5.4f)
-            val slipDeg = Math.toDegrees(atan2(sim.latVel, max(sim.v, 5.0))).toFloat()
-            rotate(slipDeg, pivot = Offset(fx, fy)) {
-                // ground shadow
-                drawRoundRect(
-                    Color.Black.copy(alpha = 0.30f),
-                    topLeft = Offset(fx - carW * 0.58f, fy - carLen * 0.42f),
-                    size = Size(carW * 1.16f, carLen * 1.00f),
-                    cornerRadius = CornerRadius(carW * 0.4f)
-                )
-                // rear wing
-                drawRoundRect(
-                    Color(0xFF141615),
-                    topLeft = Offset(fx - carW * 0.66f, fy + carLen * 0.34f),
-                    size = Size(carW * 1.32f, carLen * 0.13f),
-                    cornerRadius = CornerRadius(carW * 0.08f)
-                )
-                // front wing
-                drawRoundRect(
-                    Color(0xFF141615),
-                    topLeft = Offset(fx - carW * 0.68f, fy - carLen * 0.50f),
-                    size = Size(carW * 1.36f, carLen * 0.11f),
-                    cornerRadius = CornerRadius(carW * 0.08f)
-                )
-                // white wing endplates
-                drawRect(Color(0xFFFFFDF8), topLeft = Offset(fx - carW * 0.68f, fy - carLen * 0.50f), size = Size(carW * 0.10f, carLen * 0.11f))
-                drawRect(Color(0xFFFFFDF8), topLeft = Offset(fx + carW * 0.58f, fy - carLen * 0.50f), size = Size(carW * 0.10f, carLen * 0.11f))
-                // rear tyres
-                drawRoundRect(
-                    Color(0xFF0E100F),
-                    topLeft = Offset(fx - carW * 0.60f, fy + carLen * 0.16f),
-                    size = Size(carW * 0.22f, carLen * 0.24f),
-                    cornerRadius = CornerRadius(carW * 0.08f)
-                )
-                drawRoundRect(
-                    Color(0xFF0E100F),
-                    topLeft = Offset(fx + carW * 0.38f, fy + carLen * 0.16f),
-                    size = Size(carW * 0.22f, carLen * 0.24f),
-                    cornerRadius = CornerRadius(carW * 0.08f)
-                )
-                // front tyres
-                drawRoundRect(
-                    Color(0xFF0E100F),
-                    topLeft = Offset(fx - carW * 0.55f, fy - carLen * 0.28f),
-                    size = Size(carW * 0.18f, carLen * 0.18f),
-                    cornerRadius = CornerRadius(carW * 0.08f)
-                )
-                drawRoundRect(
-                    Color(0xFF0E100F),
-                    topLeft = Offset(fx + carW * 0.37f, fy - carLen * 0.28f),
-                    size = Size(carW * 0.18f, carLen * 0.18f),
-                    cornerRadius = CornerRadius(carW * 0.08f)
-                )
-                // engine cover / rear body
-                drawRoundRect(
-                    teamColor,
-                    topLeft = Offset(fx - carW * 0.30f, fy + carLen * 0.02f),
-                    size = Size(carW * 0.60f, carLen * 0.42f),
-                    cornerRadius = CornerRadius(carW * 0.26f)
-                )
-                // main body tapering to the nose
-                drawRoundRect(
-                    teamColor,
-                    topLeft = Offset(fx - carW * 0.34f, fy - carLen * 0.46f),
-                    size = Size(carW * 0.68f, carLen * 0.66f),
-                    cornerRadius = CornerRadius(carW * 0.30f)
-                )
-                // nose cone stripe
-                drawRoundRect(
-                    Color(0xFFFFFDF8).copy(alpha = 0.9f),
-                    topLeft = Offset(fx - carW * 0.06f, fy - carLen * 0.46f),
-                    size = Size(carW * 0.12f, carLen * 0.22f),
-                    cornerRadius = CornerRadius(carW * 0.05f)
-                )
-                // halo + cockpit
-                drawOval(
-                    Color(0xFF101211),
-                    topLeft = Offset(fx - carW * 0.18f, fy - carLen * 0.16f),
-                    size = Size(carW * 0.36f, carLen * 0.24f)
-                )
-                drawRoundRect(
-                    Color(0xFF2C2F2D),
-                    topLeft = Offset(fx - carW * 0.20f, fy - carLen * 0.21f),
-                    size = Size(carW * 0.40f, carLen * 0.05f),
-                    cornerRadius = CornerRadius(carW * 0.03f)
-                )
+            // ------- car (always upright, fixed to the camera focus)
+            val carLen = max(5.6f * camScale, 22.dp.toPx())
+            val carW = carLen * 0.38f
+            // lock-up skid marks
+            if (sim.locked && sim.v > 12.0) {
+                val alpha = 0.35f
+                drawLine(Color.Black.copy(alpha = alpha), Offset(fx - carW * 0.28f, fy + carLen * 0.15f), Offset(fx - carW * 0.28f + (sim.latVel * 0.15).toFloat(), fy + carLen * 1.05f), strokeWidth = carW * 0.16f, cap = StrokeCap.Round)
+                drawLine(Color.Black.copy(alpha = alpha), Offset(fx + carW * 0.28f, fy + carLen * 0.15f), Offset(fx + carW * 0.28f + (sim.latVel * 0.15).toFloat(), fy + carLen * 1.05f), strokeWidth = carW * 0.16f, cap = StrokeCap.Round)
             }
+            drawCar(Offset(fx, fy), carLen, carW, teamColor)
         }
 
         // ------------------------------------------------------------ HUD
         Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            val modeLabel = when (spec.mode) {
-                SessionMode.PRACTICE -> "Practice"
-                SessionMode.QUALIFYING -> "Qualifying"
-                SessionMode.RACE -> "Race"
-            }
-            // top-left: session status
+
+            // top-left round buttons
             Column(
-                Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 8.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(HudBg)
-                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Label(modeLabel, color = Color(0xFFF4EFE4).copy(alpha = 0.65f), size = 10)
-                    if (spec.live) {
-                        HSpace(6.dp)
-                        Text("LIVE", color = Amber, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                RoundBtn("✕") { showAbort = true }
+                if (spec.mode == SessionMode.QUALIFYING && running) {
+                    RoundBtn("↻") {
+                        session.beginAttempt()
+                        resetForAttempt()
+                        tick++
                     }
                 }
-                when (spec.mode) {
-                    SessionMode.PRACTICE -> {
-                        Mono(clockText(session.timeLeft), size = 26, color = Color(0xFFF4EFE4), weight = FontWeight.Bold)
-                        Text("LAP ${session.laps.size + 1} · +${session.laps.size} PTS", fontSize = 10.sp, color = Color(0xFFF4EFE4).copy(alpha = 0.65f))
-                    }
-                    SessionMode.QUALIFYING -> {
-                        Mono("LAP ${session.attemptIndex + 1}/${session.attempts}", size = 26, color = Color(0xFFF4EFE4), weight = FontWeight.Bold)
-                        Text(
-                            if (session.bestLapTime() > 0) "BEST ${HotLapSession.formatLap(session.bestLapTime())}" else "3 HOT LAPS",
-                            fontSize = 10.sp, color = Color(0xFFF4EFE4).copy(alpha = 0.65f)
-                        )
-                    }
-                    SessionMode.RACE -> {
-                        val livePos = if (session.laps.isEmpty()) spec.playerGridPos
-                        else CareerSim.liveRacePosition(spec.raceOpponents, session.totalTime(), session.laps.size)
-                        Mono(
-                            if (session.laps.size >= session.totalLaps) "FINISH" else "LAP ${session.laps.size + 1}/${session.totalLaps}",
-                            size = 26, color = Color(0xFFF4EFE4), weight = FontWeight.Bold
-                        )
-                        Text("P$livePos · GRID P${spec.playerGridPos}", fontSize = 11.sp, color = Amber, fontWeight = FontWeight.Bold)
-                    }
-                }
+                RoundBtn("2×", active = fastForward) { fastForward = !fastForward }
             }
 
-            // top-right: timing
-            Column(
-                Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 8.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(HudBg)
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                horizontalAlignment = Alignment.End
-            ) {
-                Label("Lap time", color = Color(0xFFF4EFE4).copy(alpha = 0.65f), size = 9)
-                Mono(HotLapSession.formatLap(session.lapClock), size = 23, color = Color(0xFFF4EFE4), weight = FontWeight.Bold)
-                Text("TARGET ${HotLapSession.formatLap(spec.targetLap)}", fontSize = 10.sp, color = Color(0xFFF4EFE4).copy(alpha = 0.65f))
-                Text(
-                    "BEST " + if (session.bestLapTime() > 0) HotLapSession.formatLap(session.bestLapTime()) else "--:--.---",
-                    fontSize = 10.sp, color = Amber, fontWeight = FontWeight.Bold
-                )
-            }
+            // top-right: track panel with next corner + minimap
+            val cornerInfo = world.nextCorner(if (started || session.laps.isNotEmpty()) sim.s else 0.0)
+            TrackPanel(
+                spec, world, cornerInfo, carX, carY, teamColor,
+                Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 6.dp)
+            )
 
-            // minimap
-            Canvas(
-                Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 152.dp).size(92.dp)
-            ) {
-                drawRoundRect(Color(0xCC0E1410), cornerRadius = CornerRadius(24f, 24f), size = size)
-                val pad = 10f
-                val inner = size.width - pad * 2f
-                withTransform({
-                    translate(pad, pad)
-                    scale(inner, inner, pivot = Offset.Zero)
-                }) {
-                    drawPath(
-                        paths.mini, Color(0xFFF4EFE4).copy(alpha = 0.8f),
-                        style = Stroke(width = 0.028f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                }
-                val p = paths.miniPoint(carX, carY)
-                val cp = Offset(pad + p.x * inner, pad + p.y * inner)
-                drawCircle(Color.Black.copy(alpha = 0.5f), radius = 6.5f, center = cp)
-                drawCircle(teamColor, radius = 5f, center = cp)
-                drawCircle(Color.White, radius = 1.6f, center = cp)
-            }
-
-            // alerts
-            if (alertFrames > 0 && alertText.isNotEmpty()) {
-                val color = when (alertKind) {
-                    EventKind.LOCKUP -> Amber
-                    EventKind.OFF_TRACK, EventKind.PENALTY, EventKind.CRASH -> Wine
-                    EventKind.LAP -> Forest
-                    EventKind.FINISH -> Forest
-                }
+            // countdown
+            if (running && countdown > 0f) {
                 Box(
-                    Modifier.align(Alignment.TopCenter).padding(top = 118.dp)
-                        .clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.92f))
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                    Modifier.align(Alignment.Center).offset(y = (-136).dp)
+                        .size(width = 150.dp, height = 132.dp)
+                        .clip(RoundedCornerShape(26.dp)).background(HudBg),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(alertText, color = Color(0xFFFFFBF2), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${ceil(countdown).toInt().coerceIn(1, 3)}",
+                        fontSize = 104.sp, fontWeight = FontWeight.Bold, color = HudInk
+                    )
                 }
             }
 
-            // speed + gear
-            Column(
-                Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 14.dp)
-                    .clip(RoundedCornerShape(18.dp)).background(HudBg)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Mono("%.0f".format(sim.v * 3.6), size = 42, color = Color(0xFFF4EFE4), weight = FontWeight.Bold)
-                    HSpace(6.dp)
-                    Text("KM/H", fontSize = 11.sp, color = Color(0xFFF4EFE4).copy(alpha = 0.6f), modifier = Modifier.padding(bottom = 8.dp))
-                }
-                Text("GEAR ${gearFor(sim.v)}", fontSize = 11.sp, color = Amber, fontWeight = FontWeight.Bold)
-                if (session.totalOffTracks > 0 || session.totalLockups > 0) {
-                    Text("OFF ${session.totalOffTracks} · LOCKS ${session.totalLockups}", fontSize = 10.sp, color = Color(0xFFF4EFE4).copy(alpha = 0.65f))
-                }
-            }
-
-            // throttle / brake gauge
-            Box(
-                Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 46.dp).width(56.dp).height(240.dp)
-            ) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    drawRoundRect(Color(0xCC0E1410), cornerRadius = CornerRadius(w / 2f, w / 2f), size = size)
-                    val inset = w * 0.55f
-                    val top = inset
-                    val bottom = h - inset
-                    val mid = (top + bottom) / 2f
-                    val half = (bottom - top) / 2f
-                    drawRoundRect(
-                        Color(0xFF2E7D52), topLeft = Offset(w * 0.32f, top),
-                        size = Size(w * 0.36f, mid - top - 3f), cornerRadius = CornerRadius(w * 0.18f)
-                    )
-                    val redStart = mid + half * 0.8f
-                    drawRoundRect(
-                        Color(0xFFD9A441), topLeft = Offset(w * 0.32f, mid + 3f),
-                        size = Size(w * 0.36f, redStart - mid - 4f), cornerRadius = CornerRadius(w * 0.18f)
-                    )
-                    drawRoundRect(
-                        Color(0xFFB23A2B), topLeft = Offset(w * 0.32f, redStart + 1f),
-                        size = Size(w * 0.36f, bottom - redStart - 1f), cornerRadius = CornerRadius(w * 0.18f)
-                    )
-                    drawLine(Color(0xFFF4EFE4).copy(alpha = 0.55f), Offset(w * 0.2f, mid), Offset(w * 0.8f, mid), strokeWidth = 2f)
-                    drawLine(Color(0xFFF4EFE4).copy(alpha = 0.9f), Offset(w * 0.16f, redStart), Offset(w * 0.84f, redStart), strokeWidth = 2.5f)
-                    // up / down arrows
-                    val ax = w / 2f
-                    drawPath(
-                        Path().apply { moveTo(ax, top - w * 0.38f); lineTo(ax - w * 0.16f, top - w * 0.14f); lineTo(ax + w * 0.16f, top - w * 0.14f); close() },
-                        Color(0xFF6FCF97)
-                    )
-                    drawPath(
-                        Path().apply { moveTo(ax, bottom + w * 0.38f); lineTo(ax - w * 0.16f, bottom + w * 0.14f); lineTo(ax + w * 0.16f, bottom + w * 0.14f); close() },
-                        Color(0xFFE57373)
-                    )
-                    val v = input.value.coerceIn(-1f, 1f)
-                    val thumbY = mid - v * half
-                    drawCircle(Color(0xFFFFFBF2), radius = w * 0.30f, center = Offset(w / 2f, thumbY))
-                    drawCircle(Color(0xFF1F2A22), radius = w * 0.19f, center = Offset(w / 2f, thumbY))
-                }
-            }
-
-            // abort button
-            if (session.phase == HotLapSession.Phase.RUNNING) {
-                Text(
-                    "ABORT", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF4EFE4).copy(alpha = 0.85f),
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
-                        .clip(RoundedCornerShape(8.dp)).background(HudBg)
-                        .clickable { showAbort = true }.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-
-            // launch prompt
-            if (session.phase == HotLapSession.Phase.RUNNING && !session.started) {
+            // onboarding tooltip: stays up until the player launches (also shown under the countdown, like Lap Rat)
+            if (running && !started) {
                 Column(
-                    Modifier.align(Alignment.Center).padding(bottom = 40.dp),
+                    Modifier.align(Alignment.Center).offset(y = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Box(
-                        Modifier.clip(RoundedCornerShape(14.dp)).background(HudBg).padding(horizontal = 18.dp, vertical = 10.dp)
+                    Column(
+                        Modifier.clip(RoundedCornerShape(18.dp)).background(HudBg).padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        Text("SLIDE UP TO LAUNCH", color = Color(0xFFF4EFE4), fontWeight = FontWeight.Bold, fontSize = 16.sp, letterSpacing = 1.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("◎", color = HudBlue, fontSize = 18.sp)
+                            HSpace(8.dp)
+                            Text("The car steers itself", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = HudInk)
+                        }
+                        VSpace(7.dp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("⇅", color = HudBlue, fontSize = 18.sp)
+                            HSpace(8.dp)
+                            Text("You control the speed", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = HudInk)
+                        }
+                        VSpace(6.dp)
+                        Text(
+                            "Drag up = throttle · down = brake · release = coast",
+                            fontSize = 10.sp, color = HudSoft, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                    VSpace(8.dp)
-                    Text(
-                        "Slide up = throttle · slide down = brake · release = coast",
-                        color = Color(0xFFF4EFE4).copy(alpha = 0.85f), fontSize = 12.sp, textAlign = TextAlign.Center
-                    )
                 }
             }
+
+            // toasts (track limits, lock-up, crash) — centred over the track, clear of the top-right panel
+            if (toastLeft > 0f && toast != null) {
+                val alpha = (toastLeft / 0.35f).coerceIn(0f, 1f)
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 62.dp, end = 136.dp),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Column(
+                        Modifier.widthIn(max = 214.dp)
+                            .clip(RoundedCornerShape(16.dp)).background(HudBg.copy(alpha = 0.96f * alpha))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(toast!!.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = HudInk.copy(alpha = alpha), letterSpacing = 0.4.sp, textAlign = TextAlign.Center)
+                        Text(toast!!.sub, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = (if (toast!!.color == HudInk) HudAmber else toast!!.color).copy(alpha = alpha), letterSpacing = 0.2.sp, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+
+            // sector popup
+            if (sectorLeft > 0f && sectorPop != null) {
+                val p = sectorPop!!
+                val alpha = (sectorLeft / 0.35f).coerceIn(0f, 1f)
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 132.dp, end = 136.dp),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Column(
+                        Modifier.clip(RoundedCornerShape(18.dp)).background(HudBg.copy(alpha = 0.96f * alpha))
+                            .padding(horizontal = 22.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(p.title, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = HudSoft.copy(alpha = alpha), letterSpacing = 1.sp)
+                        Text(p.time, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = HudInk.copy(alpha = alpha))
+                        if (p.delta != null) {
+                            VSpace(2.dp)
+                            Text(
+                                p.delta,
+                                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = alpha),
+                                modifier = Modifier.clip(RoundedCornerShape(7.dp))
+                                    .background((if (p.good) HudGreen else HudRed).copy(alpha = alpha))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // lap popup
+            if (lapLeft > 0f && lapPop != null) {
+                val p = lapPop!!
+                val alpha = (lapLeft / 0.35f).coerceIn(0f, 1f)
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 86.dp, end = 136.dp),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Column(
+                        Modifier.clip(RoundedCornerShape(18.dp)).background(HudBg.copy(alpha = 0.96f * alpha))
+                            .padding(horizontal = 22.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(p.title, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = HudSoft.copy(alpha = alpha), letterSpacing = 1.sp)
+                        Text(p.time, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = HudInk.copy(alpha = alpha))
+                        if (p.note != null) Text(p.note, fontSize = 11.sp, color = HudRed.copy(alpha = alpha), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // throttle / brake slider (right edge)
+            ThrottleSlider(
+                input.value, running && countdown <= 0f,
+                Modifier.align(Alignment.CenterEnd).padding(end = 4.dp).width(46.dp).fillMaxHeight(0.52f)
+            )
+
+            // bottom-left driver card
+            DriverCard(
+                spec, session, sim, world, livePos, pacePos, liveDelta, started,
+                Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 14.dp)
+            )
 
             // ------------------------------------------------------------ overlays
             if (session.phase == HotLapSession.Phase.BETWEEN_ATTEMPTS) {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
                     SoftCard(Modifier.fillMaxWidth().padding(24.dp), padding = 20.dp) {
                         Column {
                             Label("Qualifying · lap ${session.attemptIndex + 1} of ${session.attempts}")
@@ -633,8 +855,8 @@ fun PlayScreen(
                                 "Start lap ${session.attemptIndex + 2} of ${session.attempts}",
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                input.value = 0f; input.target = 0f
                                 session.startNextAttempt()
+                                resetForAttempt()
                                 tick++
                             }
                         }
@@ -643,7 +865,7 @@ fun PlayScreen(
             }
 
             if (session.phase == HotLapSession.Phase.FINISHED) {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
                     SoftCard(Modifier.fillMaxWidth().padding(24.dp), padding = 20.dp) {
                         Column {
                             Label(
@@ -662,10 +884,10 @@ fun PlayScreen(
                             SerifTitle(title, size = 28)
                             Text("${spec.circuit.circuitName} · ${spec.circuit.gpName}", fontSize = 12.sp, color = InkSoft)
                             VSpace(12.dp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                StatChip("Laps", "${session.laps.size}", valueColor = Ink)
-                                StatChip("Best lap", if (session.bestLapTime() > 0) HotLapSession.formatLap(session.bestLapTime()) else "—")
-                                StatChip("Dev points", "+${session.laps.size}", valueColor = Forest)
+                            StatRow {
+                                StatCell("Laps", "${session.laps.size}")
+                                StatCell("Best lap", if (session.bestLapTime() > 0) HotLapSession.formatLap(session.bestLapTime()) else "—")
+                                StatCell("Dev points", "+${session.laps.size}", valueColor = Forest)
                             }
                             VSpace(10.dp)
                             Text(
@@ -704,5 +926,350 @@ fun PlayScreen(
                 TextButton(onClick = { showAbort = false }) { Text("Keep driving") }
             }
         )
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+
+private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color) {
+    val x = c.x
+    val y = c.y
+    // shadow
+    drawRoundRect(
+        Color.Black.copy(alpha = 0.28f),
+        topLeft = Offset(x - w * 0.62f, y - len * 0.40f + len * 0.06f),
+        size = Size(w * 1.24f, len * 0.92f),
+        cornerRadius = CornerRadius(w * 0.35f)
+    )
+    // tyres
+    val tyre = Color(0xFF0F1110)
+    drawRoundRect(tyre, topLeft = Offset(x - w * 0.60f, y - len * 0.30f), size = Size(w * 0.24f, len * 0.22f), cornerRadius = CornerRadius(w * 0.08f))
+    drawRoundRect(tyre, topLeft = Offset(x + w * 0.36f, y - len * 0.30f), size = Size(w * 0.24f, len * 0.22f), cornerRadius = CornerRadius(w * 0.08f))
+    drawRoundRect(tyre, topLeft = Offset(x - w * 0.62f, y + len * 0.16f), size = Size(w * 0.26f, len * 0.24f), cornerRadius = CornerRadius(w * 0.09f))
+    drawRoundRect(tyre, topLeft = Offset(x + w * 0.36f, y + len * 0.16f), size = Size(w * 0.26f, len * 0.24f), cornerRadius = CornerRadius(w * 0.09f))
+    // rear wing
+    drawRoundRect(Color(0xFF171A19), topLeft = Offset(x - w * 0.66f, y + len * 0.32f), size = Size(w * 1.32f, len * 0.12f), cornerRadius = CornerRadius(w * 0.06f))
+    // front wing
+    drawRoundRect(Color(0xFF171A19), topLeft = Offset(x - w * 0.66f, y - len * 0.48f), size = Size(w * 1.32f, len * 0.10f), cornerRadius = CornerRadius(w * 0.06f))
+    drawRect(Color(0xFFF7F4EC), topLeft = Offset(x - w * 0.66f, y - len * 0.48f), size = Size(w * 0.12f, len * 0.10f))
+    drawRect(Color(0xFFF7F4EC), topLeft = Offset(x + w * 0.54f, y - len * 0.48f), size = Size(w * 0.12f, len * 0.10f))
+    // body
+    drawRoundRect(team, topLeft = Offset(x - w * 0.34f, y - len * 0.36f), size = Size(w * 0.68f, len * 0.74f), cornerRadius = CornerRadius(w * 0.28f))
+    drawRoundRect(team, topLeft = Offset(x - w * 0.28f, y + len * 0.02f), size = Size(w * 0.56f, len * 0.42f), cornerRadius = CornerRadius(w * 0.24f))
+    // side stripe
+    drawRoundRect(Color.White.copy(alpha = 0.85f), topLeft = Offset(x - w * 0.07f, y - len * 0.36f), size = Size(w * 0.14f, len * 0.26f), cornerRadius = CornerRadius(w * 0.05f))
+    // halo / cockpit
+    drawOval(Color(0xFF111312), topLeft = Offset(x - w * 0.17f, y - len * 0.10f), size = Size(w * 0.34f, len * 0.24f))
+    drawRoundRect(Color(0xFF2E3230), topLeft = Offset(x - w * 0.20f, y - len * 0.15f), size = Size(w * 0.40f, len * 0.05f), cornerRadius = CornerRadius(w * 0.03f))
+}
+
+private fun DrawScope.drawBoard(b: Board) {
+    // board local axes: up = travel direction, right = driver's right
+    val ux = b.tx; val uy = b.ty
+    val rx = -b.ty; val ry = b.tx
+    val bw = 2.7f; val bh = 1.5f
+    fun pt(dx: Float, dy: Float): Offset =
+        Offset(b.x + rx * dx + ux * dy, b.y + ry * dx + uy * dy)
+
+    // board background
+    val p = Path().apply {
+        val a = pt(-bw / 2, bh / 2); moveTo(a.x, a.y)
+        val q = pt(bw / 2, bh / 2); lineTo(q.x, q.y)
+        val r = pt(bw / 2, -bh / 2); lineTo(r.x, r.y)
+        val s = pt(-bw / 2, -bh / 2); lineTo(s.x, s.y)
+        close()
+    }
+    drawPath(p, Color(0xFFFBF9F3))
+    drawPath(p, Color(0xFF2A2E2C), style = Stroke(0.10f))
+
+    // seven-segment digits
+    val text = b.label
+    val n = text.length
+    val dw = 0.40f; val dh = 0.86f; val gap = 0.13f; val th = 0.11f
+    val totalW = n * dw + (n - 1) * gap
+    var x0 = -totalW / 2
+    for (ch in text) {
+        drawDigit(ch - '0', x0, dw, dh, th, ::pt)
+        x0 += dw + gap
+    }
+}
+
+private val DIGIT_MASK = intArrayOf(63, 6, 91, 79, 102, 109, 125, 7, 127, 111)
+
+private fun DrawScope.drawDigit(d: Int, left: Float, w: Float, h: Float, th: Float, pt: (Float, Float) -> Offset) {
+    if (d !in 0..9) return
+    val m = DIGIT_MASK[d]
+    fun seg(a: Int, x1: Float, y1: Float, x2: Float, y2: Float) {
+        if (m and a == 0) return
+        val p1 = pt(x1, y1); val p2 = pt(x2, y2)
+        drawLine(Color(0xFF16191A), p1, p2, strokeWidth = th, cap = StrokeCap.Round)
+    }
+    val top = h / 2; val bot = -h / 2
+    seg(1, left + th, top, left + w - th, top)           // A top
+    seg(2, left + w, top - th, left + w, th)             // B top-right
+    seg(4, left + w, -th, left + w, bot + th)            // C bottom-right
+    seg(8, left + th, bot, left + w - th, bot)           // D bottom
+    seg(16, left, -th, left, bot + th)                   // E bottom-left
+    seg(32, left, top - th, left, th)                    // F top-left
+    seg(64, left + th, 0f, left + w - th, 0f)            // G middle
+}
+
+// ------------------------------------------------------------------ HUD components
+
+@Composable
+private fun RoundBtn(text: String, active: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.size(42.dp).clip(CircleShape)
+            .background(if (active) Forest else HudBg)
+            .border(1.dp, if (active) Forest else Hairline, CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, fontSize = if (text.length <= 1) 18.sp else 14.sp, fontWeight = FontWeight.Bold, color = if (active) Color(0xFFFFFBF2) else HudInk)
+    }
+}
+
+@Composable
+private fun TrackPanel(
+    spec: SessionSpec,
+    world: TrackWorld,
+    cornerInfo: Pair<Corner, Double>?,
+    carX: Double,
+    carY: Double,
+    teamColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val geom = spec.track.geom
+    Column(
+        modifier.width(126.dp)
+            .clip(RoundedCornerShape(16.dp)).background(HudBg)
+            .border(1.dp, Hairline, RoundedCornerShape(16.dp))
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+    ) {
+        Text(
+            spec.circuit.city.uppercase(),
+            fontSize = 11.sp, fontWeight = FontWeight.Bold, color = HudInk, letterSpacing = 0.6.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            when (spec.mode) {
+                SessionMode.PRACTICE -> "PRACTICE · FORWARD"
+                SessionMode.QUALIFYING -> "QUALIFYING · FORWARD"
+                SessionMode.RACE -> "RACE · FORWARD"
+            },
+            fontSize = 8.sp, fontWeight = FontWeight.Bold, color = HudSoft, letterSpacing = 0.4.sp, maxLines = 1
+        )
+        VSpace(6.dp)
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Hairline))
+        VSpace(6.dp)
+        if (cornerInfo != null) {
+            val (corner, dist) = cornerInfo
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CornerGlyph(corner, geom, Modifier.size(width = 42.dp, height = 34.dp))
+                HSpace(6.dp)
+                Column {
+                    Text("T${corner.num}", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+                    Text("${dist.toInt().coerceAtLeast(0)} m", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = HudSoft)
+                }
+            }
+        } else {
+            Text("LAP", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+        }
+        VSpace(6.dp)
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Hairline))
+        VSpace(4.dp)
+        Canvas(Modifier.fillMaxWidth().height(72.dp)) {
+            val pad = 6f
+            val inner = min(size.width, size.height) - pad * 2
+            val ox = (size.width - inner) / 2f
+            val oy = (size.height - inner) / 2f
+            withTransform({ translate(ox, oy); scale(inner / 100f, inner / 100f, pivot = Offset.Zero) }) {
+                drawPath(world.mini, HudInk.copy(alpha = 0.72f), style = Stroke(3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                // start line marker
+                val startPt = world.miniPoint(geom.x[0], geom.y[0])
+                drawCircle(HudSoft.copy(alpha = 0.8f), radius = 3.4f, center = Offset(startPt.x * 100f, startPt.y * 100f))
+                // player
+                val p = world.miniPoint(carX, carY)
+                drawCircle(Color.Black.copy(alpha = 0.55f), radius = 6.0f, center = Offset(p.x * 100f, p.y * 100f))
+                drawCircle(teamColor, radius = 4.2f, center = Offset(p.x * 100f, p.y * 100f))
+                drawCircle(Color.White, radius = 1.5f, center = Offset(p.x * 100f, p.y * 100f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CornerGlyph(corner: Corner, geom: TrackGeometry, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val n = geom.n
+        val count = corner.lenIdx + 12
+        val lead = 6
+        val pts = ArrayList<Offset>(count)
+        for (t in -lead until corner.lenIdx + lead) {
+            val idx = ((corner.startIdx + t) % n + n) % n
+            pts.add(Offset((geom.x[idx] - geom.x[((corner.startIdx - lead) % n + n) % n]).toFloat(), (geom.y[idx] - geom.y[((corner.startIdx - lead) % n + n) % n]).toFloat()))
+        }
+        if (pts.size < 2) return@Canvas
+        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE; var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (p in pts) { minX = min(minX, p.x); maxX = max(maxX, p.x); minY = min(minY, p.y); maxY = max(maxY, p.y) }
+        val spanX = (maxX - minX).coerceAtLeast(1f); val spanY = (maxY - minY).coerceAtLeast(1f)
+        val pad = 4.dp.toPx()
+        val availW = size.width - pad * 2; val availH = size.height - pad * 2
+        val scale = min(availW / spanX, availH / spanY)
+        val ox = pad + (availW - spanX * scale) / 2f
+        val oy = pad + (availH - spanY * scale) / 2f
+        val path = Path()
+        pts.forEachIndexed { i, p ->
+            val x = ox + (p.x - minX) * scale
+            val y = oy + (p.y - minY) * scale
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, HudInk, style = Stroke(2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun ThrottleSlider(value: Float, enabled: Boolean, modifier: Modifier = Modifier) {
+    Box(modifier) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val radius = CornerRadius(w * 0.44f, w * 0.44f)
+            // capsule
+            drawRoundRect(HudBg, cornerRadius = radius, size = size)
+            drawRoundRect(Hairline, topLeft = Offset(0.75f, 0.75f), size = Size(w - 1.5f, h - 1.5f), cornerRadius = radius, style = Stroke(1.2.dp.toPx()))
+            val topPad = 26.dp.toPx()
+            val bottomPad = 26.dp.toPx()
+            val innerTop = topPad
+            val innerBottom = h - bottomPad
+            val mid = (innerTop + innerBottom) / 2f
+            val half = (innerBottom - innerTop) / 2f
+            val trackW = w * 0.32f
+            val trackX = (w - trackW) / 2f
+            drawRoundRect(
+                CreamDark, topLeft = Offset(trackX, innerTop), size = Size(trackW, innerBottom - innerTop),
+                cornerRadius = CornerRadius(trackW / 2f)
+            )
+            val v = value.coerceIn(-1f, 1f)
+            if (v > 0.01f) {
+                val hgt = half * v
+                drawRoundRect(
+                    HudGreen, topLeft = Offset(trackX, mid - hgt), size = Size(trackW, hgt + 1f),
+                    cornerRadius = CornerRadius(trackW / 2f)
+                )
+            } else if (v < -0.01f) {
+                val hgt = -half * v
+                drawRoundRect(
+                    HudRed, topLeft = Offset(trackX, mid), size = Size(trackW, hgt),
+                    cornerRadius = CornerRadius(trackW / 2f)
+                )
+            }
+            // zero mark
+            drawLine(HudSoft.copy(alpha = 0.55f), Offset(w * 0.26f, mid), Offset(w * 0.74f, mid), strokeWidth = 1.5.dp.toPx())
+            // thumb
+            val ty = mid - half * v
+            val tw = w * 0.56f; val th = w * 0.32f
+            drawRoundRect(Color.Black.copy(alpha = 0.16f), topLeft = Offset((w - tw) / 2f + 1f, ty - th / 2f + 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f))
+            drawRoundRect(HudBg, topLeft = Offset((w - tw) / 2f, ty - th / 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f))
+            drawRoundRect(HudInk.copy(alpha = 0.75f), topLeft = Offset((w - tw) / 2f, ty - th / 2f), size = Size(tw, th), cornerRadius = CornerRadius(th / 2f), style = Stroke(1.8.dp.toPx()))
+            drawLine(HudInk.copy(alpha = 0.55f), Offset(w / 2f - tw * 0.16f, ty), Offset(w / 2f + tw * 0.16f, ty), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+        }
+        Text(
+            "THR", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (value > 0.01f) HudGreen else HudSoft,
+            letterSpacing = 0.4.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 7.dp)
+        )
+        Text(
+            "BRK", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (value < -0.01f) HudRed else HudSoft,
+            letterSpacing = 0.4.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp)
+        )
+    }
+}
+
+@Composable
+private fun DriverCard(
+    spec: SessionSpec,
+    session: HotLapSession,
+    sim: com.justan.f1manager.sim.CarSim,
+    world: TrackWorld,
+    livePos: Int,
+    pacePos: Int,
+    delta: Double,
+    started: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val modeTag = when (spec.mode) {
+        SessionMode.PRACTICE -> "PRAC ${clockText(session.timeLeft)}"
+        SessionMode.QUALIFYING -> "Q ${session.attemptIndex + 1}/${session.attempts}"
+        SessionMode.RACE -> "LAP ${min(session.laps.size + 1, session.totalLaps)}/${session.totalLaps}"
+    }
+    val gear = gearFor(sim.v)
+    val headline = when (spec.mode) {
+        SessionMode.RACE -> "P$livePos · Race"
+        else -> "vs Pace car"
+    }
+    val wheelFront = when { sim.locked -> HudRed; sim.offTrack -> HudAmber; else -> HudGreen }
+    val wheelRear = if (sim.offTrack) HudAmber else HudGreen
+
+    Column(
+        modifier.width(156.dp)
+            .clip(RoundedCornerShape(18.dp)).background(HudBg)
+            .border(1.dp, Hairline, RoundedCornerShape(18.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(HudBlue))
+            HSpace(5.dp)
+            Text(headline, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = HudInk, maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            Text(modeTag, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = HudSoft, maxLines = 1)
+        }
+        VSpace(4.dp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(ordinal(gear), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+            HSpace(4.dp)
+            Text("gear", fontSize = 9.sp, color = HudSoft, modifier = Modifier.padding(top = 8.dp))
+            Spacer(Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    WheelChip("LF", wheelFront); WheelChip("RF", wheelFront)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    WheelChip("LR", wheelRear); WheelChip("RR", wheelRear)
+                }
+            }
+        }
+        VSpace(2.dp)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text("%.0f".format(sim.v * 3.6), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+            HSpace(4.dp)
+            Text("kph", fontSize = 10.sp, color = HudSoft, modifier = Modifier.padding(bottom = 6.dp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(fmtLap(if (session.lapClock < 0.0005) 0.0 else session.lapClock), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = HudInk, letterSpacing = 0.3.sp)
+            if (started && session.phase == HotLapSession.Phase.RUNNING && spec.mode != SessionMode.RACE) {
+                HSpace(6.dp)
+                Text(
+                    fmtDelta(delta),
+                    fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                    modifier = Modifier.clip(RoundedCornerShape(5.dp))
+                        .background(if (delta <= 0.0) HudGreen else HudRed)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
+        }
+        if (session.bestLapTime() > 0) {
+            Text("BEST ${fmtLap(session.bestLapTime())}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudSoft)
+        } else if (spec.mode == SessionMode.RACE) {
+            Text("GRID P${spec.playerGridPos}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudSoft)
+        }
+    }
+}
+
+@Composable
+private fun WheelChip(label: String, color: Color) {
+    Box(
+        Modifier.size(width = 22.dp, height = 16.dp).clip(RoundedCornerShape(4.dp)).background(color),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, fontSize = 7.sp, fontWeight = FontWeight.Bold, color = Color.White)
     }
 }
