@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- racing stripe -->
+    <path
+        android:fillColor="#E4572E"
+        android:pathData="M0,70 L108,38 L108,50 L0,82 Z" />
+    <!-- checkered flag blocks -->
+    <path android:fillColor="#F6F1E7" android:pathData="M26,28 h14 v14 h-14 z" />
+    <path android:fillColor="#F6F1E7" android:pathData="M54,28 h14 v14 h-14 z" />
+    <path android:fillColor="#F6F1E7" android:pathData="M40,42 h14 v14 h-14 z" />
+    <path android:fillColor="#F6F1E7" android:pathData="M68,42 h14 v14 h-14 z" />
+    <path android:fillColor="#1E2A22" android:pathData="M40,28 h14 v14 h-14 z" />
+    <path android:fillColor="#1E2A22" android:pathData="M68,28 h14 v14 h-14 z" />
+    <path android:fillColor="#1E2A22" android:pathData="M26,42 h14 v14 h-14 z" />
+    <path android:fillColor="#1E2A22" android:pathData="M54,42 h14 v14 h-14 z" />
+</vector>

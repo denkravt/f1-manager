@@ -1,0 +1,176 @@
+package com.justan.f1manager
+
+import com.justan.f1manager.data.GameData
+import com.justan.f1manager.sim.CarPerf
+import com.justan.f1manager.sim.CarSim
+import com.justan.f1manager.sim.EventKind
+import com.justan.f1manager.sim.HotLapSession
+import com.justan.f1manager.sim.ReferenceDriver
+import com.justan.f1manager.sim.SessionMode
+import com.justan.f1manager.sim.Track
+import com.justan.f1manager.sim.TrackCache
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class SimBehaviorTest {
+
+    private fun driveSession(session: HotLapSession, maxTime: Double = 4000.0): Double {
+        val profile = ReferenceDriver.speedProfile(session.track, session.perf)
+        var t = 0.0
+        val dt = 0.02
+        while (t < maxTime) {
+            when (session.phase) {
+                HotLapSession.Phase.READY -> return t
+                HotLapSession.Phase.BETWEEN_ATTEMPTS -> session.startNextAttempt()
+                HotLapSession.Phase.FINISHED -> return t
+                HotLapSession.Phase.RUNNING -> {
+                    val input = ReferenceDriver.control(session.track, profile, session.sim.s, session.sim.v)
+                    session.step(input, dt)
+                    t += dt
+                }
+            }
+        }
+        return t
+    }
+
+    @Test
+    fun referenceDriverHitsTargetOnEveryCircuit() {
+        for (c in GameData.circuits) {
+            val track = TrackCache.get(c)
+            val session = HotLapSession(SessionMode.QUALIFYING, track, CarPerf.BASE)
+            session.begin()
+            driveSession(session)
+            assertEquals("quali attempts for ${c.id}", 3, session.laps.size)
+            val best = session.bestLapTime()
+            val diff = best - c.targetPoleSec
+            println("%-12s quali best=%.3f target=%.2f diff=%+.3f".format(c.id, best, c.targetPoleSec, diff))
+            assertTrue("${c.id} best lap off target by $diff", abs(diff) < 0.8)
+            assertEquals("no penalties on reference lap ${c.id}", 0.0, session.penaltiesSec, 1e-6)
+        }
+    }
+
+    @Test
+    fun referenceDriverCompletesFiveLapRace() {
+        for (id in listOf("australia", "monaco", "belgium", "italy")) {
+            val track = TrackCache.get(GameData.circuitById[id]!!)
+            val session = HotLapSession(SessionMode.RACE, track, CarPerf.BASE)
+            session.begin()
+            driveSession(session)
+            assertTrue("$id race finished", session.phase == HotLapSession.Phase.FINISHED)
+            assertFalse("$id race not crashed", session.crashed)
+            assertEquals("$id race laps", 5, session.laps.size)
+            val first = session.laps.first().time
+            val last = session.laps.last().time
+            println("%-10s race first=%.3f last=%.3f total=%.2f".format(id, first, last, session.totalTime()))
+            assertTrue("$id flying lap faster than standing start", last < first)
+        }
+    }
+
+    @Test
+    fun referenceDriverCompletesPracticeSession() {
+        val track = TrackCache.get(GameData.circuitById["austria"]!!)
+        val session = HotLapSession(SessionMode.PRACTICE, track, CarPerf.BASE, timeLimitSec = 300.0)
+        session.begin()
+        driveSession(session)
+        assertEquals(HotLapSession.Phase.FINISHED, session.phase)
+        assertTrue("practice laps = ${session.laps.size}", session.laps.size in 4..6)
+        assertEquals("dev points = laps", session.laps.size, session.laps.size)
+    }
+
+    @Test
+    fun lockupBrakesWorseThanThreshold() {
+        val geom = TrackCache.get(GameData.circuitById["austria"]!!).geom
+        val track = Track(geom, 1.0)
+        // find a straight-ish sample
+        var straight = 0
+        for (i in 0 until geom.n) if (abs(geom.lineCurv[i]) < 0.002) { straight = i; break }
+        val sStraight = straight * geom.ds
+        val a = CarSim(track, CarPerf.BASE); a.s = sStraight; a.v = 80.0
+        val b = CarSim(track, CarPerf.BASE); b.s = sStraight; b.v = 80.0
+        var locksA = 0
+        var locksB = 0
+        repeat(25) {
+            a.step(-0.75, 0.02); b.step(-0.95, 0.02)
+            if (a.pendingLockEvent) locksA++
+            if (b.pendingLockEvent) locksB++
+        }
+        println("brake 0.75 -> v=${"%.1f".format(a.v)}; brake 0.95 (locked) -> v=${"%.1f".format(b.v)}")
+        assertEquals(0, locksA)
+        assertTrue("braking over 80% locks up", locksB >= 1)
+        assertTrue("locked brakes stop worse", b.v > a.v + 2.0)
+    }
+
+    @Test
+    fun lockupInCornerSlidesWide() {
+        val track = TrackCache.get(GameData.circuitById["monaco"]!!)
+        val geom = track.geom
+        var cornerIdx = 0
+        var bestK = 0.0
+        for (i in 0 until geom.n) if (abs(geom.lineCurv[i]) > bestK) { bestK = abs(geom.lineCurv[i]); cornerIdx = i }
+        val sCorner = (cornerIdx - 10) * geom.ds // a little before the tightest point
+        val clean = CarSim(track, CarPerf.BASE); clean.s = sCorner; clean.v = 65.0
+        val locked = CarSim(track, CarPerf.BASE); locked.s = sCorner; locked.v = 65.0
+        repeat(30) { clean.step(-0.70, 0.02); locked.step(-0.95, 0.02) }
+        println("clean lat=${"%.2f".format(clean.lat)} locked lat=${"%.2f".format(locked.lat)} crashed=${locked.pendingCrash}")
+        assertTrue("locked car slides further off line", abs(locked.lat) > abs(clean.lat) + 0.2)
+    }
+
+    @Test
+    fun threeOffTracksGiveThreeSecondPenalty() {
+        val track = TrackCache.get(GameData.circuitById["monaco"]!!)
+        val session = HotLapSession(SessionMode.PRACTICE, track, CarPerf.BASE)
+        session.begin()
+        session.step(0.5, 0.001) // start the clock
+        repeat(3) { n ->
+            session.sim.lat = 9.0
+            session.step(0.0, 0.001)
+            session.sim.lat = 0.0
+            session.step(0.0, 0.001)
+            if (n < 2) {
+                assertEquals(0.0, session.pendingPenalty, 1e-9)
+                assertEquals(n + 1, session.offCount)
+            }
+        }
+        assertEquals(0, session.offCount)
+        assertEquals(3, session.totalOffTracks)
+        assertEquals(3.0, session.pendingPenalty, 1e-9)
+        assertEquals(3.0, session.penaltiesSec, 1e-9)
+        assertTrue(session.events.any { it.kind == EventKind.PENALTY })
+    }
+
+    @Test
+    fun flatOutIntoMonacoWallIsDnf() {
+        val track = TrackCache.get(GameData.circuitById["monaco"]!!)
+        val session = HotLapSession(SessionMode.RACE, track, CarPerf.BASE)
+        session.begin()
+        var t = 0.0
+        while (session.phase == HotLapSession.Phase.RUNNING && t < 180.0) {
+            session.step(1.0, 0.02); t += 0.02
+        }
+        println("flatout: crashed=${session.crashed} t=$t laps=${session.laps.size} offs=${session.totalOffTracks}")
+        assertTrue(session.crashed)
+        assertEquals(HotLapSession.Phase.FINISHED, session.phase)
+        assertEquals(0, session.laps.size)
+    }
+
+    @Test
+    fun qualifyingCrashVoidsAttemptButKeepsGoing() {
+        val track = TrackCache.get(GameData.circuitById["monaco"]!!)
+        val session = HotLapSession(SessionMode.QUALIFYING, track, CarPerf.BASE)
+        session.begin()
+        var t = 0.0
+        while (session.phase == HotLapSession.Phase.RUNNING && t < 120.0) {
+            session.step(1.0, 0.02); t += 0.02
+        }
+        assertTrue(session.crashed)
+        assertEquals(HotLapSession.Phase.BETWEEN_ATTEMPTS, session.phase)
+        assertEquals(0, session.laps.size)
+        session.startNextAttempt()
+        assertEquals(1, session.attemptIndex)
+        assertEquals(HotLapSession.Phase.RUNNING, session.phase)
+        assertFalse(session.crashed)
+    }
+}

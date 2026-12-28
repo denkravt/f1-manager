@@ -1,0 +1,307 @@
+package com.justan.f1manager.sim
+
+import com.justan.f1manager.data.Circuit
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Sampled centerline + racing line of a circuit. Pure Kotlin (no Android deps) so the
+ * physics and calibration can be unit tested on the JVM.
+ */
+class TrackGeometry(val def: Circuit) {
+    val n: Int = 1400
+    val halfWidth: Double = 6.2      // metres from centreline to white line
+    val runoff: Double = 8.5         // metres of grass/gravel before the barrier
+    val totalLen: Double = def.lengthKm * 1000.0
+    val ds: Double = totalLen / n
+    val x: DoubleArray
+    val y: DoubleArray
+    val heading: DoubleArray
+    val curv: DoubleArray
+    val lineOff: DoubleArray
+    val lineCurv: DoubleArray
+
+    init {
+        // 1. dense Catmull-Rom through the control points (closed loop)
+        val pts = def.points
+        val m = pts.size
+        val denseX = ArrayList<Double>()
+        val denseY = ArrayList<Double>()
+        val sub = 40
+        for (i in 0 until m) {
+            val p0 = pts[(i - 1 + m) % m]
+            val p1 = pts[i]
+            val p2 = pts[(i + 1) % m]
+            val p3 = pts[(i + 2) % m]
+            for (s in 0 until sub) {
+                val t = s.toDouble() / sub
+                val t2 = t * t
+                val t3 = t2 * t
+                val cx = 0.5 * (2 * p1.first + (-p0.first + p2.first) * t +
+                        (2 * p0.first - 5 * p1.first + 4 * p2.first - p3.first) * t2 +
+                        (-p0.first + 3 * p1.first - 3 * p2.first + p3.first) * t3)
+                val cy = 0.5 * (2 * p1.second + (-p0.second + p2.second) * t +
+                        (2 * p0.second - 5 * p1.second + 4 * p2.second - p3.second) * t2 +
+                        (-p0.second + 3 * p1.second - 3 * p2.second + p3.second) * t3)
+                denseX.add(cx)
+                denseY.add(cy)
+            }
+        }
+        val dn = denseX.size
+        // 2. cumulative length, scale to the real circuit length
+        val cum = DoubleArray(dn + 1)
+        for (i in 0 until dn) {
+            val j = (i + 1) % dn
+            val dx = denseX[j] - denseX[i]
+            val dy = denseY[j] - denseY[i]
+            cum[i + 1] = cum[i] + sqrt(dx * dx + dy * dy)
+        }
+        val rawLen = cum[dn]
+        val scale = totalLen / rawLen
+        // 3. uniform arc-length resample
+        x = DoubleArray(n)
+        y = DoubleArray(n)
+        var seg = 0
+        for (i in 0 until n) {
+            val target = rawLen * i / n
+            while (seg < dn - 1 && cum[seg + 1] < target) seg++
+            val segLen = cum[seg + 1] - cum[seg]
+            val f = if (segLen > 1e-9) (target - cum[seg]) / segLen else 0.0
+            val j = (seg + 1) % dn
+            x[i] = (denseX[seg] + (denseX[j] - denseX[seg]) * f) * scale
+            y[i] = (denseY[seg] + (denseY[j] - denseY[seg]) * f) * scale
+        }
+        // 4. heading
+        heading = DoubleArray(n)
+        for (i in 0 until n) {
+            val a = (i - 1 + n) % n
+            val b = (i + 1) % n
+            heading[i] = atan2(y[b] - y[a], x[b] - x[a])
+        }
+        // 5. signed curvature (positive = turning right on screen)
+        val rawCurv = DoubleArray(n)
+        for (i in 0 until n) {
+            val a = (i - 1 + n) % n
+            val b = (i + 1) % n
+            rawCurv[i] = angleDiff(heading[b], heading[a]) / (2 * ds)
+        }
+        curv = smooth(rawCurv, 4)
+        // 6. racing line: move toward the inside of each corner, smoothed
+        val rawOff = DoubleArray(n) { i ->
+            (curv[i] * 520.0).coerceIn(-2.5, 2.5)
+        }
+        lineOff = smooth(rawOff, 14)
+        // 7. curvature of the racing line
+        val lx = DoubleArray(n)
+        val ly = DoubleArray(n)
+        for (i in 0 until n) {
+            val nx = -sin(heading[i])
+            val ny = cos(heading[i])
+            lx[i] = x[i] + nx * lineOff[i]
+            ly[i] = y[i] + ny * lineOff[i]
+        }
+        val lineHeading = DoubleArray(n)
+        for (i in 0 until n) {
+            val a = (i - 1 + n) % n
+            val b = (i + 1) % n
+            lineHeading[i] = atan2(ly[b] - ly[a], lx[b] - lx[a])
+        }
+        val rawLineCurv = DoubleArray(n)
+        for (i in 0 until n) {
+            val a = (i - 1 + n) % n
+            val b = (i + 1) % n
+            rawLineCurv[i] = angleDiff(lineHeading[b], lineHeading[a]) / (2 * ds)
+        }
+        lineCurv = smooth(rawLineCurv, 2)
+    }
+
+    private fun smooth(src: DoubleArray, half: Int): DoubleArray {
+        val out = DoubleArray(n)
+        val win = half * 2 + 1
+        for (i in 0 until n) {
+            var sum = 0.0
+            for (k in -half..half) sum += src[(i + k + n * 2) % n]
+            out[i] = sum / win
+        }
+        return out
+    }
+
+    private fun angleDiff(a: Double, b: Double): Double {
+        var d = a - b
+        while (d > Math.PI) d -= 2 * Math.PI
+        while (d < -Math.PI) d += 2 * Math.PI
+        return d
+    }
+
+    fun idxAt(s: Double): Int {
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        return (ss / ds).toInt().coerceIn(0, n - 1)
+    }
+
+    fun interp(arr: DoubleArray, s: Double): Double {
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        val f = ss / ds
+        val i = f.toInt().coerceIn(0, n - 1)
+        val j = (i + 1) % n
+        val t = f - i
+        return arr[i] + (arr[j] - arr[i]) * t
+    }
+
+    fun lineCurvAt(s: Double): Double = interp(lineCurv, s)
+    fun lineOffAt(s: Double): Double = interp(lineOff, s)
+    fun headingAt(s: Double): Double {
+        val i = idxAt(s)
+        return heading[i]
+    }
+
+    /** World position for a lateral offset relative to the centerline (positive = right). */
+    fun centerPoint(s: Double, lateral: Double): Pair<Double, Double> {
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        val f = ss / ds
+        val i = f.toInt().coerceIn(0, n - 1)
+        val j = (i + 1) % n
+        val t = f - i
+        val px = x[i] + (x[j] - x[i]) * t
+        val py = y[i] + (y[j] - y[i]) * t
+        val h = heading[i] + angleDiff(heading[j], heading[i]) * t
+        return px - sin(h) * lateral to py + cos(h) * lateral
+    }
+
+    /** World position of the car given track position s and lateral deviation from the racing line. */
+    fun carPoint(s: Double, lat: Double): Pair<Double, Double> = centerPoint(s, lineOffAt(s) + lat)
+}
+
+class Track(val geom: TrackGeometry, val gripScale: Double) {
+    val def: Circuit get() = geom.def
+}
+
+object TrackCache {
+    private val cache = HashMap<String, Track>()
+    private val lossCache = HashMap<String, Double>()
+
+    @Synchronized
+    fun get(circuit: Circuit): Track {
+        return cache.getOrPut(circuit.id) { calibrate(circuit) }
+    }
+
+    @Synchronized
+    fun standingLoss(circuit: Circuit): Double {
+        return lossCache.getOrPut(circuit.id) { ReferenceDriver.standingLoss(get(circuit)) }
+    }
+
+    /** Find the circuit grip multiplier so the reference car laps at the circuit's target pole time. */
+    private fun calibrate(circuit: Circuit): Track {
+        val geom = TrackGeometry(circuit)
+        var lo = 0.30
+        var hi = 3.60
+        var best = Track(geom, 1.0)
+        repeat(20) {
+            val mid = (lo + hi) / 2
+            val t = Track(geom, mid)
+            val lap = ReferenceDriver.lapTime(t, CarPerf.BASE)
+            best = t
+            if (lap < 0) {
+                lo = mid
+            } else if (lap > circuit.targetPoleSec) {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return Track(geom, (lo + hi) / 2)
+    }
+
+    /** For tests: clear cached tracks. */
+    fun clear() { cache.clear() }
+}
+
+/** Optimal reference driver: follows the speed profile computed from grip and braking limits. */
+object ReferenceDriver {
+    fun speedProfile(track: Track, perf: CarPerf): DoubleArray {
+        val g = track.geom
+        val grip = perf.grip * track.gripScale
+        val profile = DoubleArray(g.n)
+        for (i in 0 until g.n) {
+            val k = abs(g.lineCurv[i])
+            val vc = if (k > 1e-5) sqrt(grip * 0.94 / k) else perf.topSpeed
+            profile[i] = min(vc, perf.topSpeed)
+        }
+        val brakeEff = perf.brake * 0.74
+        repeat(2) {
+            for (pass in 0 until g.n) {
+                val i = g.n - 1 - pass
+                val next = profile[(i + 1) % g.n]
+                val allow = sqrt(next * next + 2 * brakeEff * g.ds)
+                if (allow < profile[i]) profile[i] = allow
+            }
+        }
+        return profile
+    }
+
+    /** Reference driver's throttle/brake input at the current state. */
+    fun control(track: Track, profile: DoubleArray, s: Double, v: Double): Double {
+        val target = track.geom.interp(profile, s)
+        return if (v < target - 0.15) {
+            ((target - v) * 1.5 + 0.3).coerceIn(0.0, 1.0)
+        } else {
+            -((v - target) * 0.9).coerceIn(0.0, 0.74)
+        }
+    }
+
+    /** Returns the standing-start lap time, or -1 if the reference driver fails. */
+    fun lapTime(track: Track, perf: CarPerf, maxTime: Double = 500.0): Double {
+        val times = lapTimes(track, perf, 1, maxTime)
+        return times.firstOrNull() ?: -1.0
+    }
+
+    /** Timed laps from a standing start: returns up to [laps] lap times (flying after the first). */
+    fun lapTimes(track: Track, perf: CarPerf, laps: Int = 2, maxTime: Double = 800.0): List<Double> {
+        val sim = CarSim(track, perf)
+        val profile = speedProfile(track, perf)
+        val dt = 0.02
+        var t = 0.0
+        var launched = false
+        var warmup = 0.0
+        val out = ArrayList<Double>()
+        var lastCross = 0.0
+        while (t < maxTime) {
+            val input = control(track, profile, sim.s, sim.v)
+            sim.step(input, dt)
+            t += dt
+            if (sim.v > 0.5) launched = true
+            if (sim.v < 0.05) { warmup += dt; if (warmup > 3.0) return out } else warmup = 0.0
+            if (sim.pendingCrash) return out
+            if (launched && sim.lapCrossed) {
+                out.add(t - lastCross)
+                lastCross = t
+                if (out.size >= laps) return out
+            }
+        }
+        return out
+    }
+
+    /** Seconds lost on a standing-start lap compared with a flying lap (launch + acceleration). */
+    fun standingLoss(track: Track): Double {
+        val times = lapTimes(track, CarPerf.BASE, 2)
+        return if (times.size >= 2) (times[0] - times[1]).coerceAtLeast(0.0) else 1.5
+    }
+
+    /** Binary search a uniform car scale so the reference driver hits targetLap. */
+    fun solveCarForLap(track: Track, basePerf: CarPerf, targetLap: Double): CarPerf {
+        var lo = 0.70
+        var hi = 1.30
+        repeat(15) {
+            val mid = (lo + hi) / 2
+            val lap = lapTime(track, basePerf.scaled(mid))
+            if (lap < 0 || lap > targetLap) lo = mid else hi = mid
+        }
+        return basePerf.scaled((lo + hi) / 2)
+    }
+}
