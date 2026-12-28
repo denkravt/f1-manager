@@ -231,8 +231,8 @@ data class SessionEvent(val kind: EventKind, val message: String)
 enum class EventKind { LOCKUP, OFF_TRACK, PENALTY, LAP, CRASH, SPIN, FINISH }
 
 /**
- * One timed session: practice (5:00 of hot laps), qualifying (best of 3 separate hot laps)
- * or race (5 consecutive laps).
+ * One timed session: practice (5:00 of flying hot laps), qualifying (best of 3 separate flying
+ * hot laps, any track-limits breach voids the lap) or race (5 consecutive laps from a standing start).
  */
 class HotLapSession(
     val mode: SessionMode,
@@ -258,15 +258,16 @@ class HotLapSession(
     var currentLap: Int = 0        // completed laps in this run
     var laps: MutableList<LapRecord> = mutableListOf()
     var events: MutableList<SessionEvent> = mutableListOf()
-    var offCount: Int = 0          // toward the next 3-off-track penalty
+    var offCount: Int = 0          // race: offs toward the next 3-off-track time penalty
     var totalOffTracks: Int = 0
     var totalLockups: Int = 0
-    var penaltiesSec: Double = 0.0
-    var pendingPenalty: Double = 0.0
+    var penaltiesSec: Double = 0.0 // total penalty seconds accrued in the session
+    var racePenaltySec: Double = 0.0 // race: added to the final race time, never to a single lap
     var lapTopSpeed: Double = 0.0
     var lapLockups: Int = 0
     var lapOffs: Int = 0
     var crashed: Boolean = false
+    var voidReason: String? = null // qualifying: why the current attempt was voided
     var lastLap: LapRecord? = null
     private var alertLockups: Int = 0
 
@@ -286,10 +287,11 @@ class HotLapSession(
                 started = false; elapsed = 0.0; lapClock = 0.0
                 currentLap = 0
                 offCount = 0; totalOffTracks = 0; totalLockups = 0
-                penaltiesSec = 0.0; pendingPenalty = 0.0
+                penaltiesSec = 0.0; racePenaltySec = 0.0
                 lapTopSpeed = 0.0; lapLockups = 0; lapOffs = 0
-                crashed = false
+                crashed = false; voidReason = null
                 phase = Phase.RUNNING
+                if (mode == SessionMode.PRACTICE) startFlyingLap()
             }
         }
     }
@@ -303,9 +305,16 @@ class HotLapSession(
         lapTopSpeed = 0.0
         lapLockups = 0
         lapOffs = 0
-        pendingPenalty = 0.0
         crashed = false
+        voidReason = null
         phase = Phase.RUNNING
+        if (isQualifying) startFlyingLap()
+    }
+
+    /** Hot laps (practice and qualifying) begin at speed on the line, already flying. */
+    private fun startFlyingLap() {
+        sim.v = ReferenceDriver.flyingStartSpeed(track, perf)
+        started = true
     }
 
     /** Call after a qualifying attempt has been recorded (or crashed) to move on. */
@@ -348,15 +357,30 @@ class HotLapSession(
         if (sp > lapTopSpeed) lapTopSpeed = sp
 
         if (sim.pendingOffEvent) {
-            if (offCount == 0) lapOffs++
-            offCount++
-            totalOffTracks++
-            events.add(SessionEvent(EventKind.OFF_TRACK, "Off track! ${offCount}/3"))
-            if (offCount >= GameData.TRACK_LIMIT_OFFS) {
-                offCount = 0
-                pendingPenalty += GameData.TRACK_LIMIT_PENALTY_SEC
-                penaltiesSec += GameData.TRACK_LIMIT_PENALTY_SEC
-                events.add(SessionEvent(EventKind.PENALTY, "Track limits: +3.0s"))
+            when (mode) {
+                SessionMode.PRACTICE -> {
+                    // Track limits are not policed in practice: running wide just costs you time
+                }
+                SessionMode.QUALIFYING -> {
+                    // Any track-limits breach deletes the lap
+                    lapOffs++
+                    totalOffTracks++
+                    events.add(SessionEvent(EventKind.OFF_TRACK, "Track limits — lap invalidated"))
+                    finishQualifyingAttempt(void = true, voidText = "Track limits — the lap time is deleted.")
+                    return
+                }
+                SessionMode.RACE -> {
+                    lapOffs++
+                    offCount++
+                    totalOffTracks++
+                    events.add(SessionEvent(EventKind.OFF_TRACK, "Track limits $offCount/${GameData.TRACK_LIMIT_OFFS}"))
+                    if (offCount >= GameData.TRACK_LIMIT_OFFS) {
+                        offCount = 0
+                        racePenaltySec += GameData.TRACK_LIMIT_PENALTY_SEC
+                        penaltiesSec += GameData.TRACK_LIMIT_PENALTY_SEC
+                        events.add(SessionEvent(EventKind.PENALTY, "Track limits: +%.1fs to race time".format(GameData.TRACK_LIMIT_PENALTY_SEC)))
+                    }
+                }
             }
         }
         if (sim.pendingSpinEvent) {
@@ -373,7 +397,7 @@ class HotLapSession(
             when (mode) {
                 SessionMode.QUALIFYING -> {
                     // void attempt
-                    finishQualifyingAttempt(void = true)
+                    finishQualifyingAttempt(void = true, voidText = "You hit the wall. This attempt will not set a time.")
                 }
                 else -> {
                     phase = Phase.FINISHED
@@ -397,17 +421,15 @@ class HotLapSession(
     }
 
     private fun onLapCompleted() {
-        val pen = pendingPenalty
         val raw = lapClock
         val rec = LapRecord(
-            time = raw + pen, rawTime = raw, penalty = pen,
+            time = raw, rawTime = raw, penalty = 0.0,
             topSpeedKmh = lapTopSpeed, lockups = lapLockups, offTracks = lapOffs,
             valid = !crashed
         )
         laps.add(rec)
         lastLap = rec
         events.add(SessionEvent(EventKind.LAP, formatLap(rec.time)))
-        pendingPenalty = 0.0
         lapClock = 0.0
         lapTopSpeed = 0.0
         lapLockups = 0
@@ -429,8 +451,9 @@ class HotLapSession(
         }
     }
 
-    private fun finishQualifyingAttempt(void: Boolean) {
+    private fun finishQualifyingAttempt(void: Boolean, voidText: String? = null) {
         currentLap = if (void) 0 else 1
+        voidReason = if (void) voidText else null
         phase = Phase.BETWEEN_ATTEMPTS
         events.add(SessionEvent(EventKind.FINISH, if (void) "Lap void" else "Lap recorded"))
         if (attemptIndex + 1 >= attempts) {
@@ -438,9 +461,13 @@ class HotLapSession(
         }
     }
 
-    fun bestLap(): LapRecord? = laps.minByOrNull { it.time }
+    fun bestLap(): LapRecord? = laps.filter { it.valid }.minByOrNull { it.time }
 
-    fun totalTime(): Double = laps.sumOf { it.time }
+    /** Race laps only, without the end-of-race penalties. */
+    fun raceLapsTotal(): Double = laps.sumOf { it.time }
+
+    /** Session total: lap times plus any race time penalty added to the final result. */
+    fun totalTime(): Double = raceLapsTotal() + racePenaltySec
 
     fun bestLapTime(): Double = bestLap()?.time ?: -1.0
 

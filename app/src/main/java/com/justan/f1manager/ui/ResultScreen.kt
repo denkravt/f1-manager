@@ -81,6 +81,7 @@ fun ResultScreen(c: GameController, data: SessionResultData, spec: SessionSpec) 
                     if (!data.live) StatChip("Championship pts", "+${data.pointsGained}", valueColor = if (data.pointsGained > 0) Forest else Ink)
                     StatChip("Overtakes", "${data.overtakes}")
                     StatChip("Grid", "P${data.gridPos}")
+                    if (data.racePenalty > 0) StatChip("Time penalty", "+%.1fs".format(data.racePenalty), valueColor = Wine)
                 }
                 if (data.mode == SessionMode.QUALIFYING) StatChip("Grid slot", "P${data.playerPos}")
                 StatChip("Best lap", if (data.bestLap > 0) HotLapSession.formatLap(data.bestLap) else "—")

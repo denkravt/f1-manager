@@ -158,10 +158,10 @@ private fun Para(title: String, body: String) {
 private fun HowToContent() {
     Para("The lap", "You drive one hot lap at a time. The car steers itself along the racing line — you only control the speed. Slide up anywhere on the screen to accelerate, slide down to brake. Let go and the car coasts.")
     Para("Speed vs. the corner", "Carry too much speed into a corner and the car runs wide off the ideal line, onto the grass and toward the barrier. Nothing pulls you back. Slow down enough and the car follows the line.")
-    Para("Track limits", "Crossing the white line counts as going off track. Three off-track excursions add a 3.0 second penalty to that lap. Hitting the barrier is a crash — a DNF in the race and a void lap in qualifying.")
+    Para("Track limits", "Crossing the white line counts as going off track. In qualifying any off-track invalidates that lap. In the race every third off-track adds a 3.0 second penalty to your final race time — it can drop you behind a car that finished within 3 seconds of you. Track limits are not policed in practice. Hitting the barrier is a crash — a DNF in the race and a void lap in qualifying.")
     Para("Brake lock-ups", "Braking harder than 80% (the red part of the pedal) locks the wheels: braking and steering both get worse. Stay in the amber zone for maximum braking.")
-    Para("Practice — optional, 5:00", "Hot laps for five minutes. Every completed lap earns 1 development point. Skip it if you are short on time.")
-    Para("Qualifying — best of 3", "Three separate hot laps, each from a standing start. Your best lap sets your grid position. Every completed lap earns 1 development point.")
+    Para("Practice — optional, 5:00", "Flying hot laps for five minutes — you cross the line at speed, not from a standstill. Every completed lap earns 1 development point. Skip it if you are short on time.")
+    Para("Qualifying — best of 3", "Three separate flying hot laps. Any track-limits breach voids the lap. Your best valid lap sets your grid position. Every completed lap earns 1 development point.")
     Para("Race — 5 laps", "Five consecutive laps from your qualifying position. Every completed lap earns 1 development point. Overtakes are calculated automatically: when your cumulative time closes on the car ahead, you take the place. Points go to the top 10.")
     Para("Career & Live Season", "Career: pick any 2026 team and your teammate, set logistics before every Grand Prix, and spend development points and cost-cap money on upgrades. Play any time — nothing is gated by the real calendar. Live Season: one-off practice, qualifying and race events at the real 2026 Grands Prix on their real dates.")
 }

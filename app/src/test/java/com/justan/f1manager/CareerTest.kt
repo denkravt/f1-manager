@@ -77,7 +77,8 @@ class CareerTest {
             val loss = com.justan.f1manager.sim.TrackCache.standingLoss(circuit)
             val laps = ArrayList<Double>()
             for (lap in 0 until 5) {
-                val base = if (lap == 0) target + raceErr else target - loss + raceErr
+                // target is the flying lap; lap 1 adds the standing-start launch loss
+                val base = if (lap == 0) target + loss + raceErr else target + raceErr
                 laps.add(base + com.justan.f1manager.sim.CareerSim.gauss(rng) * 0.22)
             }
             val outcomes = com.justan.f1manager.sim.CareerSim.raceClassification(rOpp, laps, false)

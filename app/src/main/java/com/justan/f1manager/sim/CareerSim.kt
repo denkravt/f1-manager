@@ -24,14 +24,16 @@ data class RaceOutcome(
     val total: Double?,
     val bestLap: Double,
     val dnf: Boolean,
-    val lapsDone: Int
+    val lapsDone: Int,
+    val penalty: Double = 0.0
 )
 
 object CareerSim {
 
+    /** Ideal flying lap time of the reference (base) car at this circuit. */
     fun refLap(circuit: Circuit): Double {
         val t = TrackCache.get(circuit)
-        return ReferenceDriver.lapTime(t, CarPerf.BASE)
+        return ReferenceDriver.flyingLapTime(t, CarPerf.BASE)
     }
 
     /** Team development gain in seconds per lap before a given round. */
@@ -46,7 +48,7 @@ object CareerSim {
         return if (f <= 3) 0.0 else minOf(0.15, (f - 3) * 0.025)
     }
 
-    /** Ideal standing-start lap time for the player's car at the current round. */
+    /** Ideal flying lap time for the player's car at the current round. */
     fun playerTargetLap(circuit: Circuit, roundIdx: Int, state: CareerState): Double {
         val team = GameData.teamById[state.teamId]!!
         return refLap(circuit) + team.paceDelta - state.playerUpgradeGain() + fatiguePenalty(state)
@@ -139,9 +141,9 @@ object CareerSim {
             val dnf = dnfRoll < 0.025
             val retireLap = if (dnf) rng.nextInt(1, GameData.RACE_LAPS + 1) else GameData.RACE_LAPS + 1
             val loss = TrackCache.standingLoss(circuit)
-            // Flying race pace sits 0.17s behind the player's ideal flying lap (the "human" allowance).
-            // Lap 1 includes the same standing-start launch loss the player suffers.
-            val flyingBase = npcBaseLap(circuit, roundIdx, state, id) - loss + 0.17
+            // npcBaseLap is a flying lap. Flying race pace sits 0.17s behind the player's ideal
+            // flying lap (the "human" allowance); lap 1 adds the standing-start launch loss.
+            val flyingBase = npcBaseLap(circuit, roundIdx, state, id) + 0.17
             val laps = ArrayList<Double>()
             for (lap in 0 until GameData.RACE_LAPS) {
                 if (dnf && lap >= retireLap) break
@@ -153,11 +155,16 @@ object CareerSim {
         return out
     }
 
-    /** Combined race classification; finishers first by total time, then DNFs. */
+    /**
+     * Combined race classification; finishers first by total time, then DNFs.
+     * [playerPenalty] is added to the player's final race time (track-limits penalties), so it can
+     * drop the player behind a rival who finished within the penalty margin.
+     */
     fun raceClassification(
         opponents: List<RaceAi>,
         playerLaps: List<Double>,
-        playerCrashed: Boolean
+        playerCrashed: Boolean,
+        playerPenalty: Double = 0.0
     ): List<RaceOutcome> {
         val list = ArrayList<RaceOutcome>()
         for (ai in opponents) {
@@ -167,8 +174,9 @@ object CareerSim {
         val playerBest = playerLaps.minOrNull() ?: -1.0
         list.add(RaceOutcome(
             GameData.PLAYER_ID,
-            if (playerDnf) null else playerLaps.sum(),
-            playerBest, playerDnf, playerLaps.size
+            if (playerDnf) null else playerLaps.sum() + playerPenalty,
+            playerBest, playerDnf, playerLaps.size,
+            if (playerDnf) 0.0 else playerPenalty
         ))
         val finishers = list.filter { it.total != null }.sortedBy { it.total }
         val dnfs = list.filter { it.total == null }.sortedByDescending { it.lapsDone }

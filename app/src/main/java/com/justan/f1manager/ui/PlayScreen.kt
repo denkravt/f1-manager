@@ -370,10 +370,10 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
         }
     }
 
-    // reference pace (standing + flying) scaled so the perfect standing lap equals the player's target
+    // reference pace (standing + flying) scaled so the perfect flying lap equals the player's target
     val stand = ReferenceDriver.standingCumTimes(spec.track, spec.perf)
     val fly = ReferenceDriver.flyingCumTimes(spec.track, spec.perf)
-    val kRef = if (stand[n] > 0.5) spec.targetLap / stand[n] else 1.0
+    val kRef = if (fly[n] > 0.5) spec.targetLap / fly[n] else 1.0
     val refStand = DoubleArray(n + 1) { stand[it] * kRef }
     val refFly = DoubleArray(n + 1) { fly[it] * kRef }
 
@@ -448,7 +448,7 @@ private fun pacePosition(expectedLap: Double, projected: Double): Int {
 }
 
 private fun HotLapSession.useFlying(): Boolean =
-    mode == SessionMode.QUALIFYING || laps.isNotEmpty()
+    mode != SessionMode.RACE || laps.isNotEmpty()
 
 private class Popup(val title: String, val time: String, val delta: String?, val good: Boolean, val note: String? = null)
 private class Toast(val title: String, val sub: String, val color: Color)
@@ -601,16 +601,26 @@ fun PlayScreen(
                     val ev = session.events[consumed++]
                     when (ev.kind) {
                         EventKind.OFF_TRACK -> {
-                            offShown++
-                            toast = Toast(
-                                "TRACK LIMITS ×$offShown",
-                                if (offShown >= 3) "+3.0s PENALTY · NEXT LAP" else "LAP STILL COUNTS · 3 = +3.0s",
-                                if (offShown >= 3) HudRed else HudInk
-                            )
-                            toastLeft = 2.4f
+                            when (session.mode) {
+                                SessionMode.QUALIFYING -> {
+                                    toast = Toast("TRACK LIMITS", "LAP INVALIDATED", HudRed)
+                                    toastLeft = 2.4f
+                                }
+                                SessionMode.RACE -> {
+                                    offShown = if (session.offCount == 0) 3 else session.offCount
+                                    toast = Toast(
+                                        "TRACK LIMITS ×$offShown/${GameData.TRACK_LIMIT_OFFS}",
+                                        if (offShown >= GameData.TRACK_LIMIT_OFFS) "+3.0s ADDED TO RACE TIME"
+                                        else "3RD OFF = +3.0s ON FINAL TIME",
+                                        if (offShown >= GameData.TRACK_LIMIT_OFFS) HudRed else HudInk
+                                    )
+                                    toastLeft = 2.4f
+                                }
+                                SessionMode.PRACTICE -> { /* track limits are not policed in practice */ }
+                            }
                         }
                         EventKind.PENALTY -> {
-                            toast = Toast("TRACK LIMITS ×3", "+3.0 SEC PENALTY ADDED", HudRed)
+                            toast = Toast("TRACK LIMITS ×3", "+3.0s PENALTY · FINAL RACE TIME", HudRed)
                             toastLeft = 2.4f
                             offShown = 0
                         }
@@ -657,7 +667,7 @@ fun PlayScreen(
     val pacePos = pacePosition(expectedLap, projected)
     val livePos = if (spec.mode == SessionMode.RACE) {
         if (session.laps.isEmpty()) spec.playerGridPos
-        else CareerSim.liveRacePosition(spec.raceOpponents, session.totalTime(), session.laps.size)
+        else CareerSim.liveRacePosition(spec.raceOpponents, session.raceLapsTotal(), session.laps.size)
     } else pacePos
 
     val viewSd = viewS.toDouble()
@@ -868,7 +878,7 @@ fun PlayScreen(
             }
 
             // onboarding tooltip: stays up until the player launches (also shown under the countdown, like Lap Rat)
-            if (running && !started) {
+            if (running && (!started || (session.laps.isEmpty() && session.lapClock < 0.05))) {
                 Column(
                     Modifier.align(Alignment.Center).offset(y = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -985,10 +995,11 @@ fun PlayScreen(
                         Column {
                             Label("Qualifying · lap ${session.attemptIndex + 1} of ${session.attempts}")
                             VSpace(4.dp)
-                            SerifTitle(if (session.crashed) "Lap void" else "Lap recorded", size = 28)
+                            val voided = session.crashed || session.voidReason != null
+                            SerifTitle(if (voided) "Lap void" else "Lap recorded", size = 28)
                             VSpace(6.dp)
-                            if (session.crashed) {
-                                Text("You hit the wall. This attempt will not set a time.", fontSize = 13.sp, color = InkSoft)
+                            if (voided) {
+                                Text(session.voidReason ?: "This attempt will not set a time.", fontSize = 13.sp, color = InkSoft)
                             } else {
                                 session.laps.lastOrNull()?.let { lr ->
                                     Mono(HotLapSession.formatLap(lr.time), size = 26, color = Forest, weight = FontWeight.Bold)
@@ -1038,6 +1049,13 @@ fun PlayScreen(
                                 StatCell("Laps", "${session.laps.size}")
                                 StatCell("Best lap", if (session.bestLapTime() > 0) HotLapSession.formatLap(session.bestLapTime()) else "—")
                                 StatCell("Dev points", "+${session.laps.size}", valueColor = Forest)
+                            }
+                            if (spec.mode == SessionMode.RACE && session.racePenaltySec > 0) {
+                                VSpace(8.dp)
+                                Text(
+                                    "+%.1fs track-limits penalty added to your race time".format(session.racePenaltySec),
+                                    fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wine
+                                )
                             }
                             VSpace(10.dp)
                             Text(

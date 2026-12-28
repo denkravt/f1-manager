@@ -94,7 +94,7 @@ class GameFlowTest {
         // ---------- practice
         assertTrue(c.startCareerSession(SessionMode.PRACTICE))
         val (pSpec, pSession) = playCurrent(c)
-        assertTrue("practice laps = ${pSession.laps.size}", pSession.laps.size >= 4)
+        assertTrue("practice laps = ${pSession.laps.size}", pSession.laps.size in 3..6)
         assertEquals(HotLapSession.Phase.FINISHED, pSession.phase)
         assertFalse(pSession.crashed)
         c.finishSession(pSpec, pSession)
@@ -223,7 +223,7 @@ class GameFlowTest {
         c.startLiveSession(SessionMode.PRACTICE, round)
         val (pSpec, pSession) = playCurrent(c)
         assertTrue(pSpec.live)
-        assertTrue(pSession.laps.size >= 4)
+        assertTrue("practice laps = ${pSession.laps.size}", pSession.laps.size >= 3)
         // don't finish practice fully in real play, but here we let the clock run out
         c.finishSession(pSpec, pSession)
         val pRes = c.screen as Screen.Result

@@ -82,7 +82,8 @@ data class SessionResultData(
     val fastestId: String,
     val headline: String,
     val subline: String,
-    val liveImproved: Boolean = false
+    val liveImproved: Boolean = false,
+    val racePenalty: Double = 0.0
 )
 
 class GameController(private val save: GameStore) {
@@ -345,11 +346,13 @@ class GameController(private val save: GameStore) {
                 headline = if (best > 0) "Qualifying · P$playerPos" else "Qualifying · no time"
                 subline = if (best > 0) {
                     "Best ${HotLapSession.formatLap(best)}" + if (spec.live) "" else " · +$devPts dev pts"
-                } else "Crashed — you start from the back"
+                } else if (session.crashed) "Crashed — you start from the back"
+                else "No valid lap — you start from the back"
             }
 
             SessionMode.RACE -> {
-                val outcomes = CareerSim.raceClassification(spec.raceOpponents, session.laps.map { it.time }, session.crashed)
+                val penalties = session.racePenaltySec
+                val outcomes = CareerSim.raceClassification(spec.raceOpponents, session.laps.map { it.time }, session.crashed, penalties)
                 val pIdx = outcomes.indexOfFirst { it.driverId == GameData.PLAYER_ID }
                 playerPos = pIdx + 1
                 val pOut = outcomes[pIdx]
@@ -382,7 +385,8 @@ class GameController(private val save: GameStore) {
                             secondary = "Winner"
                         } else {
                             primary = HotLapSession.formatGap(o.total - leaderTotal)
-                            secondary = "Best ${HotLapSession.formatLap(o.bestLap)}"
+                            secondary = "Best ${HotLapSession.formatLap(o.bestLap)}" +
+                                    if (o.penalty > 0) " · +%.1fs pen".format(o.penalty) else ""
                         }
                     } else {
                         primary = "DNF"
@@ -442,7 +446,8 @@ class GameController(private val save: GameStore) {
             overtakes = overtakes, gridPos = spec.playerGridPos, bestLap = best, crashed = session.crashed,
             offTracks = session.totalOffTracks, lockups = session.totalLockups, totalTime = totalTime,
             laps = session.laps.toList(), fastestId = fastestId, headline = headline, subline = subline,
-            liveImproved = liveImproved
+            liveImproved = liveImproved,
+            racePenalty = if (spec.mode == SessionMode.RACE) session.racePenaltySec else 0.0
         )
         screen = Screen.Result(data, spec)
     }

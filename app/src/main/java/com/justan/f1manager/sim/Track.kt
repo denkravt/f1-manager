@@ -239,7 +239,7 @@ object TrackCache {
         return lossCache.getOrPut(circuit.id) { ReferenceDriver.standingLoss(get(circuit)) }
     }
 
-    /** Find the circuit grip multiplier so the reference car laps at the circuit's target pole time. */
+    /** Find the circuit grip multiplier so a flying reference lap equals the circuit's target pole time. */
     private fun calibrate(circuit: Circuit): Track {
         val geom = TrackGeometry(circuit)
         var lo = 0.30
@@ -248,7 +248,7 @@ object TrackCache {
         repeat(20) {
             val mid = (lo + hi) / 2
             val t = Track(geom, mid)
-            val lap = ReferenceDriver.lapTime(t, CarPerf.BASE)
+            val lap = ReferenceDriver.flyingLapTime(t, CarPerf.BASE)
             best = t
             if (lap < 0) {
                 lo = mid
@@ -304,6 +304,26 @@ object ReferenceDriver {
     fun lapTime(track: Track, perf: CarPerf, maxTime: Double = 500.0): Double {
         val times = lapTimes(track, perf, 1, maxTime)
         return times.firstOrNull() ?: -1.0
+    }
+
+    /** Speed of the reference driver on the start/finish line: the flying hot-lap start speed. */
+    fun flyingStartSpeed(track: Track, perf: CarPerf): Double = speedProfile(track, perf)[0]
+
+    /** Optimal flying lap time (car already at speed on the line), or -1 if the reference driver fails. */
+    fun flyingLapTime(track: Track, perf: CarPerf, maxTime: Double = 500.0): Double {
+        val profile = speedProfile(track, perf)
+        val sim = CarSim(track, perf)
+        sim.v = profile[0]
+        val dt = 0.02
+        var t = 0.0
+        while (t < maxTime) {
+            val input = control(track, profile, sim.s, sim.v)
+            sim.step(input, dt)
+            t += dt
+            if (sim.pendingCrash) return -1.0
+            if (sim.lapCrossed) return t - sim.s / max(sim.v, 1.0)
+        }
+        return -1.0
     }
 
     /** Timed laps from a standing start: returns up to [laps] lap times (flying after the first). */
@@ -385,13 +405,13 @@ object ReferenceDriver {
         return if (times.size >= 2) (times[0] - times[1]).coerceAtLeast(0.0) else 1.5
     }
 
-    /** Binary search a uniform car scale so the reference driver hits targetLap. */
+    /** Binary search a uniform car scale so the reference driver's flying lap hits targetLap. */
     fun solveCarForLap(track: Track, basePerf: CarPerf, targetLap: Double): CarPerf {
         var lo = 0.70
         var hi = 1.30
         repeat(15) {
             val mid = (lo + hi) / 2
-            val lap = lapTime(track, basePerf.scaled(mid))
+            val lap = flyingLapTime(track, basePerf.scaled(mid))
             if (lap < 0 || lap > targetLap) lo = mid else hi = mid
         }
         return basePerf.scaled((lo + hi) / 2)

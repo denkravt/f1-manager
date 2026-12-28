@@ -1,10 +1,12 @@
 package com.justan.f1manager
 
 import com.justan.f1manager.data.GameData
+import com.justan.f1manager.sim.CareerSim
 import com.justan.f1manager.sim.CarPerf
 import com.justan.f1manager.sim.CarSim
 import com.justan.f1manager.sim.EventKind
 import com.justan.f1manager.sim.HotLapSession
+import com.justan.f1manager.sim.RaceAi
 import com.justan.f1manager.sim.ReferenceDriver
 import com.justan.f1manager.sim.SessionMode
 import com.justan.f1manager.sim.Track
@@ -46,10 +48,31 @@ class SimBehaviorTest {
             assertEquals("quali attempts for ${c.id}", 3, session.laps.size)
             val best = session.bestLapTime()
             val diff = best - c.targetPoleSec
-            println("%-12s quali best=%.3f target=%.2f diff=%+.3f".format(c.id, best, c.targetPoleSec, diff))
+            val startKmh = session.sim.v * 3.6
+            println("%-12s quali best=%.3f target=%.2f diff=%+.3f start=%.0fkph".format(c.id, best, c.targetPoleSec, diff, startKmh))
             assertTrue("${c.id} best lap off target by $diff", abs(diff) < 0.8)
             assertEquals("no penalties on reference lap ${c.id}", 0.0, session.penaltiesSec, 1e-6)
         }
+    }
+
+    @Test
+    fun hotLapsStartFlyingAndRaceStartsFromTheGrid() {
+        val track = TrackCache.get(GameData.circuitById["italy"]!!)
+        val q = HotLapSession(SessionMode.QUALIFYING, track, CarPerf.BASE)
+        q.begin()
+        assertTrue("qualifying starts at the line already flying (v=${q.sim.v})", q.sim.v > 30.0)
+        assertTrue("qualifying clock runs from the start", q.started)
+        assertEquals(0.0, q.sim.s, 1e-9)
+
+        val p = HotLapSession(SessionMode.PRACTICE, track, CarPerf.BASE)
+        p.begin()
+        assertTrue("practice starts flying (v=${p.sim.v})", p.sim.v > 30.0)
+        assertTrue(p.started)
+
+        val r = HotLapSession(SessionMode.RACE, track, CarPerf.BASE)
+        r.begin()
+        assertEquals("race starts from a standstill", 0.0, r.sim.v, 1e-9)
+        assertFalse("race clock waits for the launch", r.started)
     }
 
     @Test
@@ -119,26 +142,94 @@ class SimBehaviorTest {
     }
 
     @Test
-    fun threeOffTracksGiveThreeSecondPenalty() {
+    fun practiceHasNoTrackLimits() {
         val track = TrackCache.get(GameData.circuitById["monaco"]!!)
         val session = HotLapSession(SessionMode.PRACTICE, track, CarPerf.BASE)
         session.begin()
-        session.step(0.5, 0.001) // start the clock
+        session.step(0.5, 0.001)
+        repeat(4) {
+            session.sim.lat = 9.0
+            session.step(0.0, 0.001)
+            session.sim.lat = 0.0
+            session.step(0.0, 0.001)
+        }
+        assertEquals("practice does not count track limits", 0, session.totalOffTracks)
+        assertEquals(0, session.offCount)
+        assertEquals(0.0, session.penaltiesSec, 1e-9)
+        assertEquals(0.0, session.racePenaltySec, 1e-9)
+        assertFalse(session.events.any { it.kind == EventKind.OFF_TRACK || it.kind == EventKind.PENALTY })
+        assertEquals(HotLapSession.Phase.RUNNING, session.phase)
+    }
+
+    @Test
+    fun raceThreeOffTracksAddThreeSecondsToTheFinalResult() {
+        val track = TrackCache.get(GameData.circuitById["monaco"]!!)
+        val session = HotLapSession(SessionMode.RACE, track, CarPerf.BASE)
+        session.begin()
+        session.step(0.5, 0.001) // launch
         repeat(3) { n ->
             session.sim.lat = 9.0
             session.step(0.0, 0.001)
             session.sim.lat = 0.0
             session.step(0.0, 0.001)
             if (n < 2) {
-                assertEquals(0.0, session.pendingPenalty, 1e-9)
+                assertEquals(0.0, session.racePenaltySec, 1e-9)
                 assertEquals(n + 1, session.offCount)
             }
         }
         assertEquals(0, session.offCount)
         assertEquals(3, session.totalOffTracks)
-        assertEquals(3.0, session.pendingPenalty, 1e-9)
+        assertEquals("3 offs = 3s to the final race time", 3.0, session.racePenaltySec, 1e-9)
         assertEquals(3.0, session.penaltiesSec, 1e-9)
         assertTrue(session.events.any { it.kind == EventKind.PENALTY })
+        assertEquals("total time includes the penalty", session.raceLapsTotal() + 3.0, session.totalTime(), 1e-9)
+        // another 3 offs add another 3s
+        repeat(3) {
+            session.sim.lat = 9.0
+            session.step(0.0, 0.001)
+            session.sim.lat = 0.0
+            session.step(0.0, 0.001)
+        }
+        assertEquals(6.0, session.racePenaltySec, 1e-9)
+    }
+
+    @Test
+    fun qualifyingOffTrackVoidsTheLap() {
+        val track = TrackCache.get(GameData.circuitById["monaco"]!!)
+        val session = HotLapSession(SessionMode.QUALIFYING, track, CarPerf.BASE)
+        session.begin()
+        session.step(0.5, 0.001)
+        session.sim.lat = 9.0
+        session.step(0.0, 0.001)
+        assertEquals("one off-track invalidates the qualifying lap", HotLapSession.Phase.BETWEEN_ATTEMPTS, session.phase)
+        assertFalse(session.crashed)
+        assertEquals(0, session.laps.size)
+        assertTrue(session.voidReason != null)
+        assertEquals(1, session.totalOffTracks)
+        assertTrue(session.events.any { it.kind == EventKind.OFF_TRACK })
+        // the next attempt starts fresh and flying
+        session.startNextAttempt()
+        assertEquals(1, session.attemptIndex)
+        assertEquals(HotLapSession.Phase.RUNNING, session.phase)
+        assertEquals(0, session.lapOffs)
+        assertTrue(session.sim.v > 30.0)
+        assertTrue(session.voidReason == null)
+    }
+
+    @Test
+    fun racePenaltyDropsPlayerBehindARivalWithinThreeSeconds() {
+        val rival = RaceAi("russell", List(5) { 80.6 }, false) // 403.0
+        val playerLaps = List(5) { 80.4 }                        // 402.0, 1.0s ahead of the rival
+        val clean = CareerSim.raceClassification(listOf(rival), playerLaps, false)
+        assertEquals(GameData.PLAYER_ID, clean.first().driverId)
+        val penalised = CareerSim.raceClassification(listOf(rival), playerLaps, false, playerPenalty = 3.0)
+        assertEquals("rival within 3s finishes ahead after the penalty", "russell", penalised.first().driverId)
+        val pOut = penalised.first { it.driverId == GameData.PLAYER_ID }
+        assertEquals(2, penalised.indexOfFirst { it.driverId == GameData.PLAYER_ID } + 1)
+        assertEquals(405.0, pOut.total!!, 1e-9)
+        assertEquals(3.0, pOut.penalty, 1e-9)
+        assertEquals("rival more than 3s behind stays behind", GameData.PLAYER_ID,
+            CareerSim.raceClassification(listOf(RaceAi("russell", List(5) { 81.4 }, false)), playerLaps, false, 3.0).first().driverId)
     }
 
     @Test
@@ -157,20 +248,21 @@ class SimBehaviorTest {
     }
 
     @Test
-    fun qualifyingCrashVoidsAttemptButKeepsGoing() {
+    fun flatOutQualifyingLapIsVoidedAndNextAttemptStillRuns() {
         val track = TrackCache.get(GameData.circuitById["monaco"]!!)
         val session = HotLapSession(SessionMode.QUALIFYING, track, CarPerf.BASE)
         session.begin()
         var t = 0.0
-        while (session.phase == HotLapSession.Phase.RUNNING && t < 120.0) {
+        while (session.phase == HotLapSession.Phase.RUNNING && t < 200.0) {
             session.step(1.0, 0.02); t += 0.02
         }
-        assertTrue(session.crashed)
         assertEquals(HotLapSession.Phase.BETWEEN_ATTEMPTS, session.phase)
-        assertEquals(0, session.laps.size)
+        assertEquals("a messy lap cannot set a time", 0, session.laps.size)
+        assertTrue("void reason recorded", session.voidReason != null)
         session.startNextAttempt()
         assertEquals(1, session.attemptIndex)
         assertEquals(HotLapSession.Phase.RUNNING, session.phase)
         assertFalse(session.crashed)
+        assertTrue("next attempt starts flying", session.sim.v > 30.0)
     }
 }
