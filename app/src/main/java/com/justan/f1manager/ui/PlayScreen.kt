@@ -1151,48 +1151,67 @@ fun PlayScreen(
 // ------------------------------------------------------------------ drawing
 
 private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color, brake: Float = 0f, steer: Float = 0f) {
-    val steerDeg = Math.toDegrees(steer.toDouble()).toFloat()
     val x = c.x
     val y = c.y
-    // tail-light glow grows with brake pressure
+    val steerDeg = Math.toDegrees(steer.toDouble()).toFloat()
+    val dark = Color(0xFF151817)
+
+    // brake-light glow at the tail
     if (brake > 0.04f) {
-        drawCircle(Color(0xFFFF3B30).copy(alpha = 0.30f + 0.55f * brake), radius = w * (0.32f + 0.22f * brake), center = Offset(x, y + len * 0.37f))
+        drawCircle(Color(0xFFFF3B30).copy(alpha = 0.30f + 0.55f * brake), radius = w * (0.30f + 0.20f * brake), center = Offset(x, y + len * 0.44f))
     }
     // shadow
     drawRoundRect(
-        Color.Black.copy(alpha = 0.28f),
-        topLeft = Offset(x - w * 0.62f, y - len * 0.40f + len * 0.06f),
-        size = Size(w * 1.24f, len * 0.92f),
-        cornerRadius = CornerRadius(w * 0.35f)
+        Color.Black.copy(alpha = 0.26f),
+        topLeft = Offset(x - w * 0.58f, y - len * 0.24f + len * 0.05f),
+        size = Size(w * 1.16f, len * 0.74f),
+        cornerRadius = CornerRadius(w * 0.30f)
     )
-    // tyres
-    val tyre = Color(0xFF0F1110)
-    // front tyres: turn with the steering angle
-    rotate(steerDeg, pivot = Offset(x - w * 0.48f, y - len * 0.19f)) {
-        drawRoundRect(tyre, topLeft = Offset(x - w * 0.60f, y - len * 0.30f), size = Size(w * 0.24f, len * 0.22f), cornerRadius = CornerRadius(w * 0.08f))
+
+    val tyre = Color(0xFF0E100F)
+    // ---- front (top): low, narrow front wing that turns a little with the steering ----
+    rotate(steerDeg * 0.45f, pivot = Offset(x, y - len * 0.36f)) {
+        drawRoundRect(dark, topLeft = Offset(x - w * 0.44f, y - len * 0.52f), size = Size(w * 0.88f, len * 0.065f), cornerRadius = CornerRadius(w * 0.025f))
+        drawRoundRect(Color(0xFF2E3230), topLeft = Offset(x - w * 0.46f, y - len * 0.52f), size = Size(w * 0.07f, len * 0.08f), cornerRadius = CornerRadius(w * 0.02f))
+        drawRoundRect(Color(0xFF2E3230), topLeft = Offset(x + w * 0.39f, y - len * 0.52f), size = Size(w * 0.07f, len * 0.08f), cornerRadius = CornerRadius(w * 0.02f))
     }
-    rotate(steerDeg, pivot = Offset(x + w * 0.48f, y - len * 0.19f)) {
-        drawRoundRect(tyre, topLeft = Offset(x + w * 0.36f, y - len * 0.30f), size = Size(w * 0.24f, len * 0.22f), cornerRadius = CornerRadius(w * 0.08f))
+    // front tyres (steered)
+    rotate(steerDeg, pivot = Offset(x - w * 0.42f, y - len * 0.25f)) {
+        drawRoundRect(tyre, topLeft = Offset(x - w * 0.55f, y - len * 0.35f), size = Size(w * 0.22f, len * 0.20f), cornerRadius = CornerRadius(w * 0.07f))
     }
-    // rear tyres (fixed)
-    drawRoundRect(tyre, topLeft = Offset(x - w * 0.62f, y + len * 0.16f), size = Size(w * 0.26f, len * 0.24f), cornerRadius = CornerRadius(w * 0.09f))
-    drawRoundRect(tyre, topLeft = Offset(x + w * 0.36f, y + len * 0.16f), size = Size(w * 0.26f, len * 0.24f), cornerRadius = CornerRadius(w * 0.09f))
-    // rear wing
-    drawRoundRect(Color(0xFF171A19), topLeft = Offset(x - w * 0.66f, y + len * 0.32f), size = Size(w * 1.32f, len * 0.12f), cornerRadius = CornerRadius(w * 0.06f))
-    // front wing (turns a fraction with the steering, like an F1 front wing)
-    rotate(steerDeg * 0.35f, pivot = Offset(x, y - len * 0.43f)) {
-        drawRoundRect(Color(0xFF171A19), topLeft = Offset(x - w * 0.66f, y - len * 0.48f), size = Size(w * 1.32f, len * 0.10f), cornerRadius = CornerRadius(w * 0.06f))
-        drawRect(Color(0xFFF7F4EC), topLeft = Offset(x - w * 0.66f, y - len * 0.48f), size = Size(w * 0.12f, len * 0.10f))
-        drawRect(Color(0xFFF7F4EC), topLeft = Offset(x + w * 0.54f, y - len * 0.48f), size = Size(w * 0.12f, len * 0.10f))
+    rotate(steerDeg, pivot = Offset(x + w * 0.42f, y - len * 0.25f)) {
+        drawRoundRect(tyre, topLeft = Offset(x + w * 0.33f, y - len * 0.35f), size = Size(w * 0.22f, len * 0.20f), cornerRadius = CornerRadius(w * 0.07f))
     }
-    // body
-    drawRoundRect(team, topLeft = Offset(x - w * 0.34f, y - len * 0.36f), size = Size(w * 0.68f, len * 0.74f), cornerRadius = CornerRadius(w * 0.28f))
-    drawRoundRect(team, topLeft = Offset(x - w * 0.28f, y + len * 0.02f), size = Size(w * 0.56f, len * 0.42f), cornerRadius = CornerRadius(w * 0.24f))
-    // side stripe
-    drawRoundRect(Color.White.copy(alpha = 0.85f), topLeft = Offset(x - w * 0.07f, y - len * 0.36f), size = Size(w * 0.14f, len * 0.26f), cornerRadius = CornerRadius(w * 0.05f))
-    // halo / cockpit
-    drawOval(Color(0xFF111312), topLeft = Offset(x - w * 0.17f, y - len * 0.10f), size = Size(w * 0.34f, len * 0.24f))
-    drawRoundRect(Color(0xFF2E3230), topLeft = Offset(x - w * 0.20f, y - len * 0.15f), size = Size(w * 0.40f, len * 0.05f), cornerRadius = CornerRadius(w * 0.03f))
+    // rear tyres (wider)
+    drawRoundRect(tyre, topLeft = Offset(x - w * 0.62f, y + len * 0.14f), size = Size(w * 0.26f, len * 0.24f), cornerRadius = CornerRadius(w * 0.08f))
+    drawRoundRect(tyre, topLeft = Offset(x + w * 0.36f, y + len * 0.14f), size = Size(w * 0.26f, len * 0.24f), cornerRadius = CornerRadius(w * 0.08f))
+
+    // ---- body: tapered nose at the top, engine cover running back to the rear wing ----
+    val body = Path().apply {
+        moveTo(x, y - len * 0.44f)                       // nose tip
+        quadraticBezierTo(x + w * 0.10f, y - len * 0.34f, x + w * 0.24f, y - len * 0.24f)
+        lineTo(x + w * 0.34f, y - len * 0.06f)
+        lineTo(x + w * 0.34f, y + len * 0.34f)           // right flank to the rear wing
+        lineTo(x - w * 0.34f, y + len * 0.34f)
+        lineTo(x - w * 0.34f, y - len * 0.06f)
+        lineTo(x - w * 0.24f, y - len * 0.24f)
+        quadraticBezierTo(x - w * 0.10f, y - len * 0.34f, x, y - len * 0.44f)
+        close()
+    }
+    drawPath(body, team)
+    drawPath(body, Color.Black.copy(alpha = 0.25f), style = Stroke(w * 0.06f))
+    // nose stripe
+    drawRoundRect(Color.White.copy(alpha = 0.85f), topLeft = Offset(x - w * 0.06f, y - len * 0.40f), size = Size(w * 0.12f, len * 0.24f), cornerRadius = CornerRadius(w * 0.05f))
+    // cockpit / halo, sitting ahead of centre (toward the nose)
+    drawOval(Color(0xFF101211), topLeft = Offset(x - w * 0.16f, y - len * 0.16f), size = Size(w * 0.32f, len * 0.20f))
+    drawRoundRect(Color(0xFF2E3230), topLeft = Offset(x - w * 0.20f, y - len * 0.19f), size = Size(w * 0.40f, len * 0.045f), cornerRadius = CornerRadius(w * 0.03f))
+
+    // ---- big rear wing / spoiler at the BOTTOM, drawn last so nothing hides it ----
+    drawRoundRect(dark, topLeft = Offset(x - w * 0.07f, y + len * 0.30f), size = Size(w * 0.14f, len * 0.10f), cornerRadius = CornerRadius(w * 0.03f))
+    drawRoundRect(dark, topLeft = Offset(x - w * 0.66f, y + len * 0.36f), size = Size(w * 1.32f, len * 0.105f), cornerRadius = CornerRadius(w * 0.04f))
+    drawRoundRect(Color(0xFF3A3F3C), topLeft = Offset(x - w * 0.56f, y + len * 0.395f), size = Size(w * 1.12f, len * 0.018f), cornerRadius = CornerRadius(w * 0.01f))
+    drawRoundRect(Color(0xFFF4F1E8), topLeft = Offset(x - w * 0.68f, y + len * 0.335f), size = Size(w * 0.10f, len * 0.15f), cornerRadius = CornerRadius(w * 0.025f))
+    drawRoundRect(Color(0xFFF4F1E8), topLeft = Offset(x + w * 0.58f, y + len * 0.335f), size = Size(w * 0.10f, len * 0.15f), cornerRadius = CornerRadius(w * 0.025f))
 }
 
 private fun DrawScope.drawBoard(b: Board) {
