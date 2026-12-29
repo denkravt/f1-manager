@@ -3,6 +3,7 @@ package com.justan.f1manager.sim
 import com.justan.f1manager.data.GameData
 import com.justan.f1manager.data.UpgradeCat
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -11,6 +12,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sign
 import kotlin.math.sin
+import kotlin.math.tan
 
 /**
  * Car performance envelope. All values in SI units (m/s, m/s^2).
@@ -102,6 +104,9 @@ class CarSim(val track: Track, val perf: CarPerf) {
     /** Current longitudinal acceleration (m/s^2, + accelerating, - braking) for HUD feedback. */
     var accelValue: Double = 0.0
 
+    /** Front wheel steering angle (rad, + = right). The nose is turned by these wheels. */
+    var steer: Double = 0.0
+
     /** Direction the car is actually travelling vs the racing-line tangent (rad, + = right). */
     var gamma: Double = 0.0
     private var rPath: Double = 0.0   // turn rate of the travel direction (rad/s)
@@ -113,7 +118,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
     fun isOffTrack(): Boolean = abs(centerLateral()) > geom.halfWidth
 
     fun reset() {
-        s = 0.0; v = 0.0; lat = 0.0; latVel = 0.0; gamma = 0.0; rPath = 0.0; spinRate = 0.0
+        s = 0.0; v = 0.0; lat = 0.0; latVel = 0.0; gamma = 0.0; rPath = 0.0; spinRate = 0.0; steer = 0.0
         locked = false; sliding = false; wheelspin = false; spinning = false
         yaw = 0.0; yawVel = 0.0
         flatspot = false; offTrack = false
@@ -183,9 +188,13 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val rearCap = gripAll * rearFactor.coerceIn(0.08, 1.0)
 
         val vSafe = max(v, 3.0)
-        // nose yaw rate follows the steering aim, capped by the front tyres' grip
-        val rDes = (kCmd * v).coerceIn(-frontCap / vSafe, frontCap / vSafe)
-        yawVel += (rDes - yawVel) * min(1.0, dt * 80.0)
+        // steering: the front wheels are turned toward the demand (rate-limited, like hands on a
+        // wheel), and the nose yaws because those wheels point that way (Ackermann), capped by grip
+        val steerTarget = atan(WHEELBASE * kCmd).coerceIn(-STEER_LOCK, STEER_LOCK)
+        val maxTurn = STEER_RATE * dt
+        steer += (steerTarget - steer).coerceIn(-maxTurn, maxTurn)
+        val rDes = (v * tan(steer) / WHEELBASE).coerceIn(-frontCap / vSafe, frontCap / vSafe)
+        yawVel += (rDes - yawVel) * min(1.0, dt * 60.0)
 
         // travel direction chases where the nose points, capped by the rear tyres' grip
         val rPathDes = (TYRE_CHASE * yaw).coerceIn(-rearCap, rearCap) / vSafe
@@ -197,7 +206,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         // itself up again
         val rearGripLoss = if (locked) 0.45 else (0.78 * ws + 0.55 * brakeOver).coerceAtMost(0.88)
         val spinBoost = if (abs(yaw) > 0.06 && (!off || spinning)) {
-            sign(yaw) * (abs(yaw) - 0.06) * 14.0 * rearGripLoss
+            sign(yaw) * (abs(yaw) - 0.06) * 11.0 * rearGripLoss
         } else 0.0
         spinRate += (spinBoost - spinRate) * min(1.0, dt * 14.0)
         if (abs(yaw) > 0.06) yawVel += spinRate
@@ -268,6 +277,12 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
     companion object {
         const val BRAKE_LOCK_THRESHOLD = 0.80
+        /** F1 car wheelbase (m) - converts steering angle to curvature. */
+        const val WHEELBASE = 3.6
+        /** Max front-wheel steering lock (rad, ~24 deg). */
+        const val STEER_LOCK = 0.42
+        /** How fast the front wheels can be turned (rad/s). */
+        const val STEER_RATE = 14.0
         /** Lateral-grip-to-slip-angle gain of the rear axle (m/s^2 per rad). */
         const val TYRE_CHASE = 900.0
     }
@@ -423,6 +438,7 @@ class HotLapSession(
         sim.lat *= 0.5
         sim.latVel = 0.0
         sim.gamma *= 0.2
+        sim.steer = 0.0
     }
 
     /** Call after a qualifying attempt has been recorded (or crashed) to move on. */

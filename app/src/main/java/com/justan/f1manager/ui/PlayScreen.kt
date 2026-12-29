@@ -509,7 +509,7 @@ fun PlayScreen(
     var viewS by remember(spec) { mutableFloatStateOf(0f) }
     var viewLat by remember(spec) { mutableFloatStateOf(0f) }
     var viewV by remember(spec) { mutableFloatStateOf(0f) }
-    var viewHead by remember(spec) { mutableFloatStateOf(geom.heading[0].toFloat()) }
+    var viewHead by remember(spec) { mutableFloatStateOf(geom.lineHeading[0].toFloat()) }
     val audio = remember(spec) { DriveAudio() }
     DisposableEffect(spec) {
         audio.start()
@@ -523,7 +523,7 @@ fun PlayScreen(
         sectorPop = null; sectorLeft = 0f
         lapPop = null; lapLeft = 0f
         viewS = session.sim.s.toFloat(); viewLat = session.sim.lat.toFloat(); viewV = session.sim.v.toFloat()
-        viewHead = geom.headingAt(session.sim.s).toFloat()
+        viewHead = (geom.lineHeadingAt(session.sim.s) + session.sim.gamma).toFloat()
     }
 
     LaunchedEffect(session) {
@@ -593,16 +593,16 @@ fun PlayScreen(
                     val lDisp = l0 + (sim.lat - l0) * alpha
                     val vDisp = v0 + (sim.v - v0) * alpha
                     viewS = sDisp.toFloat(); viewLat = lDisp.toFloat(); viewV = vDisp.toFloat()
-                    // camera follows the track heading only (no slip term) and is low-pass filtered,
-                    // so braking and slides never make the view jitter
-                    val target = geom.headingAt(sDisp)
+                    // camera follows where the car is actually going (travel direction, like Lap Rat's
+                    // scheme where the car marker stays upright); low-pass filtered so slides stay smooth
+                    val target = geom.lineHeadingAt(sDisp) + sim.gamma
                     var dh = target - viewHead
                     while (dh > Math.PI) dh -= 2 * Math.PI
                     while (dh < -Math.PI) dh += 2 * Math.PI
                     viewHead = (viewHead + dh * (1.0 - kotlin.math.exp(-dt * 16.0))).toFloat()
                 } else {
                     viewS = sim.s.toFloat(); viewLat = sim.lat.toFloat(); viewV = sim.v.toFloat()
-                    viewHead = geom.headingAt(sim.s).toFloat()
+                    viewHead = (geom.lineHeadingAt(sim.s) + sim.gamma).toFloat()
                 }
 
                 // smoothed rumble + zoom so hard braking / lock-ups / crashes stay calm
@@ -782,8 +782,10 @@ fun PlayScreen(
             // ------- car (always upright on the travel line; the body yaws visibly in a slide)
             val carLen = max(5.0f * camScale, 20.dp.toPx())
             val carW = carLen * 0.36f
-            // nose heading relative to the track direction = travel angle (gamma) + slip angle (yaw)
-            val yawDeg = (Math.toDegrees(sim.gamma) + Math.toDegrees(sim.yaw)).coerceIn(-75.0, 75.0).toFloat()
+            // the camera follows the travel direction, so the body is rotated by the slip angle
+            // (nose into the corner while gripping, nose out while sliding) and the front wheels
+            // are drawn steered
+            val yawDeg = Math.toDegrees(sim.yaw).coerceIn(-75.0, 75.0).toFloat()
             // skid marks
             if ((sim.locked || slidingNow) && viewVd > 6.0) {
                 val alpha = 0.20f + 0.22f * max(slideAmt, if (sim.locked) 1f else 0f)
@@ -792,8 +794,9 @@ fun PlayScreen(
                 drawLine(Color.Black.copy(alpha = alpha * 0.8f), Offset(fx - carW * 0.36f, fy + carLen * 0.2f), Offset(fx - carW * 0.36f + (sim.latVel * 0.12).toFloat(), fy + carLen * 1.4f), strokeWidth = carW * 0.22f, cap = StrokeCap.Round)
                 drawLine(Color.Black.copy(alpha = alpha * 0.8f), Offset(fx + carW * 0.36f, fy + carLen * 0.2f), Offset(fx + carW * 0.36f + (sim.latVel * 0.12).toFloat(), fy + carLen * 1.4f), strokeWidth = carW * 0.22f, cap = StrokeCap.Round)
             }
-            rotate(yawDeg, pivot = Offset(fx, fy)) {
-                drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f))
+            // pivot near the rear axle: the nose swings round the back of the car like a real car
+            rotate(yawDeg, pivot = Offset(fx, fy + carLen * 0.22f)) {
+                drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f), steer = sim.steer.toFloat())
 
                 // ---- feel overlays (rotate with the car) ----------------------------
                 // glowing brake discs when you are on the brakes (brighter = harder)
@@ -1147,7 +1150,8 @@ fun PlayScreen(
 
 // ------------------------------------------------------------------ drawing
 
-private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color, brake: Float = 0f) {
+private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color, brake: Float = 0f, steer: Float = 0f) {
+    val steerDeg = Math.toDegrees(steer.toDouble()).toFloat()
     val x = c.x
     val y = c.y
     // tail-light glow grows with brake pressure
@@ -1163,16 +1167,24 @@ private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color, brak
     )
     // tyres
     val tyre = Color(0xFF0F1110)
-    drawRoundRect(tyre, topLeft = Offset(x - w * 0.60f, y - len * 0.30f), size = Size(w * 0.24f, len * 0.22f), cornerRadius = CornerRadius(w * 0.08f))
-    drawRoundRect(tyre, topLeft = Offset(x + w * 0.36f, y - len * 0.30f), size = Size(w * 0.24f, len * 0.22f), cornerRadius = CornerRadius(w * 0.08f))
+    // front tyres: turn with the steering angle
+    rotate(steerDeg, pivot = Offset(x - w * 0.48f, y - len * 0.19f)) {
+        drawRoundRect(tyre, topLeft = Offset(x - w * 0.60f, y - len * 0.30f), size = Size(w * 0.24f, len * 0.22f), cornerRadius = CornerRadius(w * 0.08f))
+    }
+    rotate(steerDeg, pivot = Offset(x + w * 0.48f, y - len * 0.19f)) {
+        drawRoundRect(tyre, topLeft = Offset(x + w * 0.36f, y - len * 0.30f), size = Size(w * 0.24f, len * 0.22f), cornerRadius = CornerRadius(w * 0.08f))
+    }
+    // rear tyres (fixed)
     drawRoundRect(tyre, topLeft = Offset(x - w * 0.62f, y + len * 0.16f), size = Size(w * 0.26f, len * 0.24f), cornerRadius = CornerRadius(w * 0.09f))
     drawRoundRect(tyre, topLeft = Offset(x + w * 0.36f, y + len * 0.16f), size = Size(w * 0.26f, len * 0.24f), cornerRadius = CornerRadius(w * 0.09f))
     // rear wing
     drawRoundRect(Color(0xFF171A19), topLeft = Offset(x - w * 0.66f, y + len * 0.32f), size = Size(w * 1.32f, len * 0.12f), cornerRadius = CornerRadius(w * 0.06f))
-    // front wing
-    drawRoundRect(Color(0xFF171A19), topLeft = Offset(x - w * 0.66f, y - len * 0.48f), size = Size(w * 1.32f, len * 0.10f), cornerRadius = CornerRadius(w * 0.06f))
-    drawRect(Color(0xFFF7F4EC), topLeft = Offset(x - w * 0.66f, y - len * 0.48f), size = Size(w * 0.12f, len * 0.10f))
-    drawRect(Color(0xFFF7F4EC), topLeft = Offset(x + w * 0.54f, y - len * 0.48f), size = Size(w * 0.12f, len * 0.10f))
+    // front wing (turns a fraction with the steering, like an F1 front wing)
+    rotate(steerDeg * 0.35f, pivot = Offset(x, y - len * 0.43f)) {
+        drawRoundRect(Color(0xFF171A19), topLeft = Offset(x - w * 0.66f, y - len * 0.48f), size = Size(w * 1.32f, len * 0.10f), cornerRadius = CornerRadius(w * 0.06f))
+        drawRect(Color(0xFFF7F4EC), topLeft = Offset(x - w * 0.66f, y - len * 0.48f), size = Size(w * 0.12f, len * 0.10f))
+        drawRect(Color(0xFFF7F4EC), topLeft = Offset(x + w * 0.54f, y - len * 0.48f), size = Size(w * 0.12f, len * 0.10f))
+    }
     // body
     drawRoundRect(team, topLeft = Offset(x - w * 0.34f, y - len * 0.36f), size = Size(w * 0.68f, len * 0.74f), cornerRadius = CornerRadius(w * 0.28f))
     drawRoundRect(team, topLeft = Offset(x - w * 0.28f, y + len * 0.02f), size = Size(w * 0.56f, len * 0.42f), cornerRadius = CornerRadius(w * 0.24f))

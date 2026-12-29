@@ -25,6 +25,7 @@ class TrackGeometry(val def: Circuit) {
     val curv: DoubleArray
     val lineOff: DoubleArray
     val lineCurv: DoubleArray
+    val lineHeading: DoubleArray
 
     init {
         // 1. dense closed polyline: real circuit outline when available, else Catmull-Rom through control points
@@ -132,7 +133,7 @@ class TrackGeometry(val def: Circuit) {
             lx[i] = x[i] + nx * lineOff[i]
             ly[i] = y[i] + ny * lineOff[i]
         }
-        val lineHeading = DoubleArray(n)
+        lineHeading = DoubleArray(n)
         for (i in 0 until n) {
             val a = (i - 1 + n) % n
             val b = (i + 1) % n
@@ -201,6 +202,12 @@ class TrackGeometry(val def: Circuit) {
     fun headingAt(s: Double): Double {
         val i = idxAt(s)
         return heading[i]
+    }
+
+    /** Direction of travel along the racing line (world heading, clockwise-positive). */
+    fun lineHeadingAt(s: Double): Double {
+        val i = idxAt(s)
+        return lineHeading[i]
     }
 
     /** World position for a lateral offset relative to the centerline (positive = right). */
