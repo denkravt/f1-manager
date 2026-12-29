@@ -36,8 +36,14 @@ data class CarPerf(
     /** Brake deceleration (m/s^2) at speed v: much stronger at high speed (downforce, Lap Rat). */
     fun brakeAt(v: Double): Double = brake * (0.54 + 0.0142 * v)
 
-    /** Coasting drag (m/s^2). */
-    fun dragAt(v: Double): Double = 0.18 + 0.00004 * v * v
+    /** Aero + rolling drag (m/s^2). */
+    fun dragAt(v: Double): Double = 0.30 + 0.00006 * v * v
+
+    /** Engine braking when off the throttle (m/s^2): strong in low gears, nearly gone in 8th. */
+    fun engineBrakeAt(v: Double): Double {
+        val lowGear = (1.0 - v / (topSpeed * 0.86)).coerceIn(0.0, 1.0)
+        return 0.35 + 3.2 * lowGear
+    }
 
     companion object {
         // Reference (ideal, aero-neutral) 2026 car: ~345 kph top speed
@@ -224,8 +230,10 @@ class CarSim(val track: Track, val perf: CarPerf) {
             // worse than threshold braking (unlocked 80% brake)
             accel -= brake * perf.brakeAt(v) * (if (locked) 0.68 else 1.0)
         }
-        // coasting drag + rolling resistance, more on grass
+        // coasting: aero drag + engine braking (lifting off the throttle slows the car right away,
+        // more so in the lower gears); more drag on grass
         accel -= perf.dragAt(v)
+        accel -= (1.0 - throttle) * perf.engineBrakeAt(v)
         if (abs(yaw) > 0.12) accel -= (abs(yaw) - 0.12) * 2.2   // sideways tyres drag hard
         if (locked) accel -= 1.5                                 // flat-spotted tyres
         if (off) accel -= 8.5 + 0.0030 * v * v

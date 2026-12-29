@@ -437,11 +437,21 @@ class SimBehaviorTest {
         assertTrue("top speed ${"%.0f".format(perf.topSpeed * 3.6)} kph", perf.topSpeed * 3.6 in 335.0..355.0)
         assertTrue("no drive at top speed", perf.accelAt(perf.topSpeed) < 0.2)
 
-        // coasting at 320 kph barely slows the car (Lap Rat: ~0.5 m/s^2)
+        // lifting off the throttle slows the car right away: engine braking is strong in low gears
+        // (~2.3 m/s^2 at 150 kph in 4th) and mild at top speed in 8th (~1.1 m/s^2 at 320 kph)
         val coast = CarSim(track, perf); coast.s = s0; coast.v = 89.0
         repeat(100) { coast.step(0.0, 0.01) }
-        val coastDecel = 89.0 - coast.v
-        assertTrue("coast decel at 320 kph (${"%.2f".format(coastDecel)} m/s2)", coastDecel in 0.30..0.85)
+        val coastTop = 89.0 - coast.v
+        assertTrue("coast decel at 320 kph (${"%.2f".format(coastTop)} m/s2)", coastTop in 0.8..1.6)
+        val coastMid = CarSim(track, perf); coastMid.s = s0; coastMid.v = 42.0
+        repeat(100) { coastMid.step(0.0, 0.01) }
+        val coast150 = 42.0 - coastMid.v
+        assertTrue("coast decel at 150 kph (${"%.2f".format(coast150)} m/s2)", coast150 in 2.0..3.2)
+        assertTrue("lifting slows noticeably faster in low gears", coast150 > coastTop + 0.8)
+        // a tiny whiff of throttle should no longer hold speed on its own at 150 kph
+        val whiff = CarSim(track, perf); whiff.s = s0; whiff.v = 42.0
+        repeat(100) { whiff.step(0.05, 0.01) }
+        assertTrue("5% throttle does not hold speed at 150 kph", whiff.v < 42.0 - 1.0)
 
         // full throttle on a straight: no wheelspin, punchy mid-range (Lap Rat ~11 m/s^2 at 180 kph)
         val acc = CarSim(track, perf); acc.s = s0; acc.v = 48.0

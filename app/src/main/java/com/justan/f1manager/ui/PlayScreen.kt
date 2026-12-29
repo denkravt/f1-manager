@@ -1526,8 +1526,8 @@ private fun DriverCard(
                 val a = sim.accelValue
                 Text(
                     when {
-                        a > 2.0 -> "▲"
-                        a < -2.0 -> "▼"
+                        a > 0.8 -> "▲"
+                        a < -0.8 -> "▼"
                         else -> " "
                     },
                     fontSize = 15.sp, fontWeight = FontWeight.Bold,
