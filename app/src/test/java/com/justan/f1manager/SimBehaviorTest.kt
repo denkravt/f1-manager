@@ -13,6 +13,7 @@ import com.justan.f1manager.sim.Track
 import com.justan.f1manager.sim.TrackCache
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -476,5 +477,123 @@ class SimBehaviorTest {
         assertTrue("locked braking at 300 kph still strong (${"%.1f".format(lockBrake)} m/s2)", lockBrake > 26.0)
         assertTrue("locked brakes worse than threshold", cleanBrake > lockBrake + 1.5)
         assertTrue("braking is far stronger than acceleration", cleanBrake > a150 * 2.4)
+    }
+
+    @Test
+    fun downforceSupportsHighSpeedBrakingAndRequiresTrailOffAsSpeedDrops() {
+        val track = TrackCache.get(GameData.circuitById["italy"]!!)
+        val s0 = straightStart(track)
+        val hi = CarSim(track, CarPerf.BASE); hi.s = s0; hi.v = 88.0 // ~317 kph
+        val lo = CarSim(track, CarPerf.BASE); lo.s = s0; lo.v = 26.0 // ~94 kph
+        repeat(15) {
+            hi.step(-0.82, 0.01)
+            lo.step(-0.82, 0.01)
+        }
+        assertFalse("82% brake stays unlocked at 315+ kph thanks to aero downforce", hi.locked)
+        assertTrue("holding 82% brake at low speed without bleeding off locks the fronts", lo.locked)
+    }
+
+    @Test
+    fun fourWheelWeightTransferLoadsOutsideFrontAndRearIndividually() {
+        val track = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val sim = CarSim(track, CarPerf.BASE)
+        sim.v = ReferenceDriver.speedProfile(track, CarPerf.BASE)[0]
+        assertTrue("reached a corner", driveToCornerExit(sim, track))
+        val k = track.geom.lineCurvAt(sim.s)
+        repeat(20) { sim.step(0.65, 0.01) }
+        // LF=0, RF=1, LR=2, RR=3: turning right (k > 0) loads outside LEFT wheels more than inside RIGHT
+        if (k > 0) {
+            assertTrue("right turn loads LF > RF (${sim.tyreGrip[0]} vs ${sim.tyreGrip[1]})", sim.tyreGrip[0] > sim.tyreGrip[1])
+            assertTrue("right turn loads LR > RR (${sim.tyreGrip[2]} vs ${sim.tyreGrip[3]})", sim.tyreGrip[2] > sim.tyreGrip[3])
+        } else {
+            assertTrue("left turn loads RF > LF (${sim.tyreGrip[1]} vs ${sim.tyreGrip[0]})", sim.tyreGrip[1] > sim.tyreGrip[0])
+            assertTrue("left turn loads RR > LR (${sim.tyreGrip[3]} vs ${sim.tyreGrip[2]})", sim.tyreGrip[3] > sim.tyreGrip[2])
+        }
+        assertTrue("RWD corner-exit throttle works rear axle harder than front",
+            (sim.tyreGrip[2] + sim.tyreGrip[3]) > (sim.tyreGrip[0] + sim.tyreGrip[1]))
+    }
+
+    @Test
+    fun gearboxHysteresisPreventsGearHunting() {
+        val track = TrackCache.get(GameData.circuitById["italy"]!!)
+        val sim = CarSim(track, CarPerf.BASE)
+        sim.s = straightStart(track)
+        sim.v = 115.0 / 3.6
+        sim.step(0.5, 0.01)
+        assertEquals("115 kph going up is still 3rd gear", 3, sim.gear)
+        sim.v = 121.0 / 3.6
+        sim.step(0.5, 0.01)
+        assertEquals("121 kph upshifts to 4th gear", 4, sim.gear)
+        // coast slightly down to 116 kph (like T2 in LapRatSample): must hold 4th without hunting
+        sim.v = 116.0 / 3.6
+        sim.step(0.0, 0.01)
+        assertEquals("116 kph coming down holds 4th gear via hysteresis", 4, sim.gear)
+    }
+
+    @Test
+    fun minimumCurvatureRacingLineUsesOutsideApexOutside() {
+        val track = TrackCache.get(GameData.circuitById["italy"]!!)
+        val g = track.geom
+        var sawInsideApex = false
+        var sawOutsideApproach = false
+        for (i in 0 until g.n) {
+            if (abs(g.curv[i]) > 0.010 && g.lineOff[i] * kotlin.math.sign(g.curv[i]) > 1.5) sawInsideApex = true
+            if (abs(g.curv[i]) < 0.0015 && abs(g.lineOff[i]) > 0.6) sawOutsideApproach = true
+        }
+        assertTrue("racing line clips inside apexes", sawInsideApex)
+        assertTrue("racing line swings wide on corner approaches/exits", sawOutsideApproach)
+    }
+
+    @Test
+    fun hotLapSpinVoidsWithCornerDiagnosticWhileRaceSpinAllowsRecovery() {
+        val track = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val q = HotLapSession(SessionMode.QUALIFYING, track, CarPerf.BASE)
+        q.begin()
+        while (q.approaching) q.step(0.0, 0.02)
+        // drive cleanly to the first corner, then carry excess speed & pin throttle to provoke a spin
+        val prof = ReferenceDriver.speedProfile(track, CarPerf.BASE)
+        var t = 0.0
+        while (t < 40.0 && q.phase == HotLapSession.Phase.RUNNING) {
+            val k = abs(track.geom.lineCurvAt(q.sim.s))
+            val inp = if (k > 0.011 && q.sim.v < 65.0) 1.0 else ReferenceDriver.control(track, prof, q.sim.s, q.sim.v)
+            q.step(inp, 0.01)
+            t += 0.01
+        }
+        assertEquals("qualifying spin/breach pauses between attempts", HotLapSession.Phase.BETWEEN_ATTEMPTS, q.phase)
+        assertNotNull("diagnostic headline recorded", q.voidHeadline)
+        assertNotNull("diagnostic reason recorded", q.voidReason)
+        println("Qualifying failure diagnostic: ${q.voidHeadline} — ${q.voidReason}")
+
+        // Verify direct spin in Qualifying produces "Spun at T#" and Race mode stays RUNNING on spin
+        val p = HotLapSession(SessionMode.PRACTICE, track, CarPerf.BASE)
+        p.begin()
+        while (p.approaching) p.step(0.0, 0.02)
+        assertTrue(driveToCornerExit(p.sim, track))
+        t = 0.0
+        while (t < 3.0 && p.phase == HotLapSession.Phase.RUNNING) {
+            p.step(1.0, 0.01); t += 0.01
+        }
+        if (!p.crashed) {
+            assertEquals("practice spin enters retry screen without ending session", HotLapSession.Phase.BETWEEN_ATTEMPTS, p.phase)
+            assertTrue("spin headline names corner (got ${p.voidHeadline})", p.voidHeadline?.startsWith("Spun at T") == true)
+            p.startNextAttempt()
+            assertEquals("practice Try again resumes running", HotLapSession.Phase.RUNNING, p.phase)
+        }
+
+        val r = HotLapSession(SessionMode.RACE, track, CarPerf.BASE)
+        r.begin()
+        r.step(1.0, 0.02) // launch
+        r.sim.v = prof[0]
+        assertTrue(driveToCornerExit(r.sim, track))
+        // keep car near centre of track and spin it; race should stay RUNNING unless barrier hit
+        var sawRaceSpin = false
+        t = 0.0
+        while (t < 2.0 && !r.crashed) {
+            r.sim.lat = r.sim.lat.coerceIn(-4.0, 4.0)
+            r.step(1.0, 0.01); t += 0.01
+            if (r.events.any { it.kind == EventKind.SPIN }) { sawRaceSpin = true; break }
+        }
+        assertTrue("race records spin event", sawRaceSpin)
+        assertEquals("race does not end on spin", HotLapSession.Phase.RUNNING, r.phase)
     }
 }

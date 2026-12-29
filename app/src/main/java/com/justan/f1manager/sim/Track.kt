@@ -6,8 +6,20 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+/** Detected corner along a circuit, shared between physics diagnostics and HUD. */
+data class TrackCorner(
+    val num: Int,
+    val entryS: Double,
+    val apexS: Double,
+    val exitS: Double,
+    val dir: Int,
+    val startIdx: Int,
+    val lenIdx: Int
+)
 
 /**
  * Sampled centerline + racing line of a circuit. Pure Kotlin (no Android deps) so the
@@ -26,6 +38,7 @@ class TrackGeometry(val def: Circuit) {
     val lineOff: DoubleArray
     val lineCurv: DoubleArray
     val lineHeading: DoubleArray
+    val corners: List<TrackCorner>
 
     init {
         // 1. dense closed polyline: real circuit outline when available, else Catmull-Rom through control points
@@ -119,33 +132,83 @@ class TrackGeometry(val def: Circuit) {
             angleDiff(heading[(i + 1) % n], heading[(i - 1 + n) % n]) / (2 * ds)
         }
         curv = smooth(rawCurv, 6)
-        // 6. racing line: move toward the inside of each corner, generously smoothed so it flows
-        val rawOff = DoubleArray(n) { i ->
-            (curv[i] * 560.0).coerceIn(-3.2, 3.2)
+        // 6. outside-apex-outside racing line: sets up wide on corner approach/exit and clips the
+        //    inside apex, while keeping surveyed corner radii intact and ~4.2 m of track-limits margin
+        val rawApex = smooth(DoubleArray(n) { i -> (curv[i] * 580.0).coerceIn(-3.3, 3.3) }, 26)
+        val surround = smooth(rawApex, 68)
+        val combinedOff = DoubleArray(n) { i ->
+            (1.10 * rawApex[i] - 0.24 * surround[i]).coerceIn(-3.2, 3.2)
         }
-        lineOff = smooth(rawOff, 28)
-        // 7. curvature of the racing line
-        val lx = DoubleArray(n)
-        val ly = DoubleArray(n)
-        for (i in 0 until n) {
-            val nx = -sin(heading[i])
-            val ny = cos(heading[i])
-            lx[i] = x[i] + nx * lineOff[i]
-            ly[i] = y[i] + ny * lineOff[i]
-        }
-        lineHeading = DoubleArray(n)
-        for (i in 0 until n) {
+        lineOff = smooth(combinedOff, 12)
+        // 7. heading and curvature of the racing line
+        val nxArr = DoubleArray(n) { i -> -sin(heading[i]) }
+        val nyArr = DoubleArray(n) { i -> cos(heading[i]) }
+        val lx = DoubleArray(n) { i -> x[i] + nxArr[i] * lineOff[i] }
+        val ly = DoubleArray(n) { i -> y[i] + nyArr[i] * lineOff[i] }
+        val rawLineHead = DoubleArray(n) { i ->
             val a = (i - 1 + n) % n
             val b = (i + 1) % n
-            lineHeading[i] = atan2(ly[b] - ly[a], lx[b] - lx[a])
+            atan2(ly[b] - ly[a], lx[b] - lx[a])
         }
-        val rawLineCurv = DoubleArray(n)
-        for (i in 0 until n) {
+        lineHeading = smoothAngles(rawLineHead, 2)
+        val rawLineCurv = DoubleArray(n) { i ->
             val a = (i - 1 + n) % n
             val b = (i + 1) % n
-            rawLineCurv[i] = angleDiff(lineHeading[b], lineHeading[a]) / (2 * ds)
+            angleDiff(lineHeading[b], lineHeading[a]) / (2 * ds)
         }
-        lineCurv = smooth(rawLineCurv, 3)
+        lineCurv = smooth(rawLineCurv, 4)
+        corners = buildCorners()
+    }
+
+    private fun buildCorners(): List<TrackCorner> {
+        val active = BooleanArray(n) { abs(curv[it]) > 0.0050 }
+        val gap = 10
+        val raw = ArrayList<IntArray>()
+        var k = 0
+        while (k < n) {
+            if (!active[k]) { k++; continue }
+            var end = k
+            var j = k
+            while (j < n) {
+                if (active[j]) { end = j; j++; continue }
+                var look = j
+                while (look < n && look - j <= gap && !active[look]) look++
+                if (look < n && look - j <= gap && active[look]) { j = look; continue }
+                break
+            }
+            raw.add(intArrayOf(k, end))
+            k = end + 1
+        }
+        if (raw.size >= 2) {
+            val first = raw.first()
+            val last = raw.last()
+            if (last[1] >= n - 1 - gap && first[0] <= gap) {
+                first[0] = first[0] - n
+                raw.removeAt(raw.size - 1)
+            }
+        }
+        val out = ArrayList<TrackCorner>()
+        for (r in raw) {
+            val startIdx = r[0]
+            val endIdx = r[1]
+            val len = endIdx - startIdx + 1
+            if (len < 4) continue
+            var sum = 0.0
+            var peakK = -1.0
+            var apexIdx = startIdx + len / 2
+            for (t in 0 until len) {
+                val idx = ((startIdx + t) % n + n) % n
+                if (t % 2 == 0) sum += curv[idx]
+                if (abs(curv[idx]) > peakK) { peakK = abs(curv[idx]); apexIdx = idx }
+            }
+            if (abs(sum) < 0.004) continue
+            val entryS = (((startIdx % n) + n) % n) * ds
+            val exitS = entryS + (len - 1) * ds
+            val apexS = apexIdx * ds
+            out.add(TrackCorner(0, entryS, apexS, exitS, sign(sum).toInt(), startIdx, len))
+        }
+        out.sortBy { it.entryS }
+        return out.mapIndexed { i, c -> c.copy(num = i + 1) }
     }
 
     private fun smooth(src: DoubleArray, half: Int): DoubleArray {
@@ -206,8 +269,51 @@ class TrackGeometry(val def: Circuit) {
 
     /** Direction of travel along the racing line (world heading, clockwise-positive). */
     fun lineHeadingAt(s: Double): Double {
-        val i = idxAt(s)
-        return lineHeading[i]
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        val f = ss / ds
+        val i = f.toInt().coerceIn(0, n - 1)
+        val j = (i + 1) % n
+        val t = f - i
+        return lineHeading[i] + angleDiff(lineHeading[j], lineHeading[i]) * t
+    }
+
+    /** Corner the car is currently inside or just exited/approaching (for spin & HUD attribution). */
+    fun activeOrRecentCorner(s: Double, lookback: Double = 75.0, lookahead: Double = 45.0): TrackCorner? {
+        if (corners.isEmpty()) return null
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        for (c in corners) {
+            val inside = if (c.exitS <= totalLen) (ss >= c.entryS && ss <= c.exitS)
+            else (ss >= c.entryS || ss <= c.exitS - totalLen)
+            if (inside) return c
+        }
+        var bestRecent: TrackCorner? = null
+        var bestSince = Double.MAX_VALUE
+        for (c in corners) {
+            val exitWrap = c.exitS % totalLen
+            var sinceExit = ss - exitWrap
+            if (sinceExit < 0) sinceExit += totalLen
+            if (sinceExit <= lookback && sinceExit < bestSince) {
+                bestSince = sinceExit
+                bestRecent = c
+            }
+        }
+        if (bestRecent != null) return bestRecent
+        var bestAhead: TrackCorner? = null
+        var bestTo = Double.MAX_VALUE
+        for (c in corners) {
+            var toEntry = c.entryS - ss
+            if (toEntry < 0) toEntry += totalLen
+            if (toEntry <= lookahead && toEntry < bestTo) {
+                bestTo = toEntry
+                bestAhead = c
+            }
+        }
+        return bestAhead ?: corners.minByOrNull {
+            val d1 = abs(ss - it.apexS)
+            min(d1, totalLen - d1)
+        }
     }
 
     /** World position for a lateral offset relative to the centerline (positive = right). */
@@ -249,17 +355,13 @@ object TrackCache {
     /** Find the circuit grip multiplier so a flying reference lap equals the circuit's target pole time. */
     private fun calibrate(circuit: Circuit): Track {
         val geom = TrackGeometry(circuit)
-        var lo = 0.30
-        var hi = 3.60
-        var best = Track(geom, 1.0)
-        repeat(20) {
+        var lo = 0.12
+        var hi = 4.50
+        repeat(24) {
             val mid = (lo + hi) / 2
             val t = Track(geom, mid)
             val lap = ReferenceDriver.flyingLapTime(t, CarPerf.BASE)
-            best = t
-            if (lap < 0) {
-                lo = mid
-            } else if (lap > circuit.targetPoleSec) {
+            if (lap < 0 || lap > circuit.targetPoleSec) {
                 lo = mid
             } else {
                 hi = mid
@@ -280,24 +382,29 @@ object ReferenceDriver {
         val profile = DoubleArray(g.n)
         for (i in 0 until g.n) {
             val k = abs(g.lineCurv[i])
-            // v^2 k = 0.94 * (grip + DOWNFORCE_GRIP v^2): downforce raises cornering speed with v^2
-            val denom = k - 0.94 * CarPerf.DOWNFORCE_GRIP
+            // v^2 k = 0.85 * (grip + DOWNFORCE_GRIP v^2): clean margin inside peak tyre slip so the
+            // pace car holds the line tightly while leaving room for a human on the limit
+            val denom = k - 0.85 * CarPerf.DOWNFORCE_GRIP
             val vc = when {
                 k <= 1e-5 -> perf.topSpeed
                 denom <= 1e-7 -> perf.topSpeed
-                else -> sqrt(0.94 * grip / denom)
+                else -> sqrt(0.85 * grip / denom)
             }
             profile[i] = min(vc, perf.topSpeed)
         }
-        // braking is speed dependent (stronger at high speed), so solve the braking distance
-        // with the brake curve evaluated at the average speed of each step
-        val bf = 0.74
+        // braking is speed dependent (stronger at high speed) and shares the friction circle in
+        // curved braking zones; leave reserve below the 0.76 controller cap so it never overshoots
+        val bf = 0.68
         repeat(2) {
             for (pass in 0 until g.n) {
                 val i = g.n - 1 - pass
                 val next = profile[(i + 1) % g.n]
-                var allow = sqrt(next * next + 2 * bf * perf.brakeAt(next) * g.ds)
-                repeat(3) { allow = sqrt(next * next + 2 * bf * perf.brakeAt(0.5 * (allow + next)) * g.ds) }
+                val kHere = abs(g.lineCurv[i])
+                val gripHere = grip + CarPerf.DOWNFORCE_GRIP * next * next
+                val latFrac = (next * next * kHere / max(gripHere, 1.0)).coerceIn(0.0, 0.95)
+                val bfEff = bf * sqrt((1.0 - 0.50 * latFrac * latFrac).coerceAtLeast(0.42))
+                var allow = sqrt(next * next + 2 * bfEff * perf.brakeAt(next) * g.ds)
+                repeat(3) { allow = sqrt(next * next + 2 * bfEff * perf.brakeAt(0.5 * (allow + next)) * g.ds) }
                 if (allow > perf.topSpeed) allow = perf.topSpeed
                 if (allow < profile[i]) profile[i] = allow
             }
@@ -307,16 +414,28 @@ object ReferenceDriver {
 
     /** Reference driver's throttle/brake input at the current state. */
     fun control(track: Track, profile: DoubleArray, s: Double, v: Double): Double =
-        controlTarget(track, track.geom.interp(profile, s), s, v)
+        controlTarget(track, track.geom.interp(profile, s), s, v, CarPerf.BASE)
 
-    /** Throttle/brake input to hold a target speed at track position s. */
-    fun controlTarget(track: Track, target: Double, s: Double, v: Double): Double {
-        val steer = (abs(track.geom.lineCurvAt(s)) / 0.010).coerceIn(0.0, 1.0)
-        val throttleCap = if (steer > 0.04) 0.80 else 1.0   // smooth driver: no wheelspin out of corners
+    /** Reference driver's throttle/brake input using the car's actual perf envelope. */
+    fun control(track: Track, perf: CarPerf, profile: DoubleArray, s: Double, v: Double): Double =
+        controlTarget(track, track.geom.interp(profile, s), s, v, perf)
+
+    /** Throttle/brake input to hold a target speed at track position s (friction-circle aware). */
+    fun controlTarget(track: Track, target: Double, s: Double, v: Double, perf: CarPerf = CarPerf.BASE): Double {
+        val k = abs(track.geom.lineCurvAt(s))
+        val gripHere = perf.grip * track.gripScale + CarPerf.DOWNFORCE_GRIP * v * v
+        val latFrac = (v * v * k / max(gripHere, 1.0)).coerceIn(0.0, 1.0)
+        // progressive squeeze out of corners: respects the rear friction circle so rears don't light up
+        val throttleCap = when {
+            latFrac > 0.72 -> 0.56
+            latFrac > 0.35 -> 0.56 + 0.24 * (1.0 - (latFrac - 0.35) / 0.37)
+            k > 0.0012 -> 0.80
+            else -> 1.0
+        }
         return if (v < target - 0.15) {
             ((target - v) * 1.5 + 0.3).coerceIn(0.0, 1.0).coerceAtMost(throttleCap)
         } else {
-            -((v - target) * 0.9).coerceIn(0.0, 0.74)
+            -((v - target) * 1.10).coerceIn(0.0, 0.74)
         }
     }
 
@@ -371,7 +490,7 @@ object ReferenceDriver {
         val dt = 0.02
         var t = 0.0
         while (t < maxTime) {
-            val input = control(track, profile, sim.s, sim.v)
+            val input = control(track, perf, profile, sim.s, sim.v)
             sim.step(input, dt)
             t += dt
             if (sim.pendingCrash) return -1.0
@@ -391,7 +510,7 @@ object ReferenceDriver {
         val out = ArrayList<Double>()
         var lastCross = 0.0
         while (t < maxTime) {
-            val input = control(track, profile, sim.s, sim.v)
+            val input = control(track, perf, profile, sim.s, sim.v)
             sim.step(input, dt)
             t += dt
             if (sim.v > 0.5) launched = true
@@ -429,7 +548,7 @@ object ReferenceDriver {
         var idx = 1
         var ok = false
         while (t < maxTime && idx <= n) {
-            val input = control(track, profile, sim.s, sim.v)
+            val input = control(track, perf, profile, sim.s, sim.v)
             sim.step(input, dt)
             t += dt
             if (sim.pendingCrash) break

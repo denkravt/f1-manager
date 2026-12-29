@@ -63,9 +63,16 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.9.3-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.10.0-debug.apk`.
 
 ## Changelog
+
+- **1.10.0** — Lap Rat physics & driving-feel overhaul (fitted directly against Lap Rat gameplay video telemetry):
+  - **4-wheel load transfer & tyre model**: 200 Hz sub-stepped rigid-body bicycle + 4-corner vertical load transfer (`LF, RF, LR, RR`) with tyre load sensitivity, per-wheel surface grip (asphalt → kerb → tarmac verge → deep runoff), and Pacejka slip-angle peak/post-peak falloff with inverse-Pacejka auto-steering and automatic opposite-lock counter-steer.
+  - **Downforce-scaled braking & trail-brake balance**: high-speed aero supports harder initial braking (~86% at 320 kph) before requiring progressive brake bleed-off (~79% at low speed) as downforce drops and corner turn-in begins; light/medium trail-braking loads the front contact patch for turn-in bite while locking the fronts zeroes lateral steering force so the car plows straight along its travel vector until eased below 68%.
+  - **Nose-up camera & persistent per-tyre world skid marks**: matches Lap Rat's nose-up view — the car stays upright (`0°`) on screen while the circuit rotates around the car's true nose heading during slides and spins, laying persistent curved world-space rubber marks independently from whichever tyres (`LF, RF, LR, RR`) exceed their friction circle and driving continuous Green → Yellow → Orange → Red HUD tyre chips.
+  - **8-speed gearbox hysteresis & outside–apex–outside racing line**: shift points matched to Lap Rat (`80/99/119/146/178/222/276 kph` up vs `73/92/111/137/168/211/265 kph` down) to eliminate mid-corner gear hunting; racing line swings wide on corner approaches/exits and clips inside apexes; corner metadata (`TrackCorner`) shared across HUD and physics.
+  - **Lap Rat spin diagnostics & track-limits flow**: full spins in Practice and Qualifying play out visually before showing a corner-specific failure card (`"↻ Spun at T11 — You carried X kph more than target into T11 and lost grip."`, with `"Try again"` / `"End practice"` in Practice and attempt progression in Qualifying), while Race spins allow on-track recovery; Practice off-tracks trigger `"TRACK LIMITS · NOT ENFORCED · LAP STILL COUNTS"`. All 23 circuits recalibrated within ±0.06 s; 33 JVM unit tests pass.
 
 - **1.9.3** — Slider: the round knob is gone; the thumb is just the dark horizontal crossbar sliding on the THR/BRK track (matches the Lap Rat grip).
 - **1.9.2** — Only the boards that matter are drawn: the next corner's 300/200/100 m markers on the right-hand side of the track, and only while they are still ahead of the car. Other corners' boards and the duplicate left-side boards are no longer drawn.
