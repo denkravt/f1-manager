@@ -63,10 +63,11 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.9.1-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.9.2-debug.apk`.
 
 ## Changelog
 
+- **1.9.2** — Only the boards that matter are drawn: the next corner's 300/200/100 m markers on the right-hand side of the track, and only while they are still ahead of the car. Other corners' boards and the duplicate left-side boards are no longer drawn.
 - **1.9.1** — Distance boards made readable: 300/200/100 m boards enlarged from 2.7×1.5 m to 6.4×3.2 m with 2.05 m seven-segment digits, square overlapped segment joints (no more dotted/broken corners), thicker outline, and moved out to halfWidth+3.7 m so they sit cleanly in the run-off on both sides. Verified on the emulator: "300" reads clearly at speed.
 - **1.9.0** — Real car mechanics applied (researched: single-track/bicycle model, tyre slip angle curve with peak then fall-off, traction/friction circle, longitudinal weight transfer, downforce aero, Ackermann steering geometry). The physics model now:
   - **power-limited acceleration**: F1-like ~675 W/kg; launch ≈ 14.5 m/s², ~11.5 m/s² at 180 kph, ~6 at 250 kph, terminal ~344 kph where engine power balances aero drag (c_d 0.00078·v²)

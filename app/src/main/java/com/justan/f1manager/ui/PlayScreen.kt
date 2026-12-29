@@ -130,7 +130,7 @@ private data class Seg(val x1: Float, val y1: Float, val x2: Float, val y2: Floa
 
 private class Corner(val num: Int, val entryS: Double, val exitS: Double, val dir: Int, val startIdx: Int, val lenIdx: Int)
 
-private class Board(val x: Float, val y: Float, val tx: Float, val ty: Float, val label: String)
+private class Board(val x: Float, val y: Float, val tx: Float, val ty: Float, val label: String, val s: Double, val side: Int)
 
 private class TrackWorld(
     val center: Path,
@@ -378,7 +378,7 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
             val btx = cos(h); val bty = sin(h)
             for (side in doubleArrayOf(-1.0, 1.0)) {
                 val lat = side * (g.halfWidth + 3.7)
-                boards.add(Board((px - sin(h) * lat).toFloat(), (py + cos(h) * lat).toFloat(), btx.toFloat(), bty.toFloat(), "$d"))
+                boards.add(Board((px - sin(h) * lat).toFloat(), (py + cos(h) * lat).toFloat(), btx.toFloat(), bty.toFloat(), "$d", s, side.toInt()))
             }
         }
     }
@@ -777,8 +777,16 @@ fun PlayScreen(
                 for (c in world.curbs) drawLine(c.color, Offset(c.x1, c.y1), Offset(c.x2, c.y2), strokeWidth = c.w, cap = StrokeCap.Butt)
                 // racing line
                 drawPath(world.line, MapLine.copy(alpha = 0.82f), style = Stroke(0.32f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                // braking boards
-                for (b in world.boards) drawBoard(b)
+                // braking boards: only the next corner's set, right-hand side only, and only if still
+                // ahead of the car - the rest of the circuit's boards stay out of the way
+                val ahead = world.nextCorner(viewSd)?.second ?: 0.0
+                for (b in world.boards) {
+                    if (b.side < 0) continue
+                    val rel = ((b.s - viewSd) % geom.totalLen + geom.totalLen) % geom.totalLen
+                    if (rel > ahead + 30.0) continue
+                    if (rel > geom.totalLen - 40.0) continue
+                    drawBoard(b)
+                }
             }
 
             // ------- car (always upright on the travel line; the body yaws visibly in a slide)
