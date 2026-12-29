@@ -1480,22 +1480,14 @@ private fun ThrottleSlider(value: Float, enabled: Boolean, input: InputControlle
                         cornerRadius = CornerRadius(trackW * 0.26f)
                     )
                 }
-                // thumb: dark crossbar with a pale round knob resting on it (Lap Rat style)
+                // thumb: just the dark crossbar sliding along the track (Lap Rat style, no knob)
                 val ty = mid - half * v
                 val barW = w * 0.82f
-                val barH = 5.dp.toPx()
+                val barH = 6.dp.toPx()
                 drawRoundRect(
                     SliderBar, topLeft = Offset((w - barW) / 2f, ty - barH / 2f),
                     size = Size(barW, barH), cornerRadius = CornerRadius(barH / 2f)
                 )
-                val knobR = w * 0.215f
-                val knobY = ty - knobR * 0.78f
-                drawCircle(
-                    Color.Black.copy(alpha = 0.16f), radius = knobR,
-                    center = Offset(w / 2f + 1.dp.toPx(), knobY + 1.6.dp.toPx())
-                )
-                drawCircle(SliderKnob, radius = knobR, center = Offset(w / 2f, knobY))
-                drawCircle(SliderEdge, radius = knobR, center = Offset(w / 2f, knobY), style = Stroke(1.dp.toPx()))
             }
             Text(
                 "THR", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = SliderInk,
