@@ -16,10 +16,12 @@ import kotlin.math.tan
 
 /**
  * Car performance envelope. All values in SI units (m/s, m/s^2).
- * Longitudinal curves are fitted to Lap Rat (measured from its gameplay clips):
- *  - acceleration ~11-12 m/s^2 around 150-220 kph, fading out towards ~340 kph
- *  - braking is downforce-heavy: ~47 m/s^2 at 320 kph, ~25 m/s^2 at 110 kph
- *  - coasting barely slows the car (~0.5 m/s^2 at 320 kph)
+ * Real F1 physics, numbers fitted to Lap Rat's gameplay clips (speed readouts OCR'd from the clips):
+ *  - launch ~14 m/s^2, then power-limited: ~11.7 m/s^2 at 180 kph, ~6 at 250 kph, ~2 at 300 kph,
+ *    terminal ~344 kph (power ~675 W/kg vs aero drag c_d ~0.00078 v^2)
+ *  - downforce rises with v^2 (AERO_K): brakes and cornering grip grow together - ~1.6g and
+ *    ~17 m/s^2 braking at 100 kph, ~4.6g and ~50 m/s^2 at 320 kph
+ *  - lifting off decelerates: aero drag plus engine braking that fades with gear
  */
 data class CarPerf(
     val topSpeed: Double,
@@ -27,29 +29,37 @@ data class CarPerf(
     val brake: Double,
     val grip: Double
 ) {
-    fun scaled(f: Double): CarPerf = CarPerf(topSpeed * f, accel * f, brake * f, grip * f)
+    // scaling engine power by f raises terminal speed only as f^(1/3) (drag grows with v^2)
+    fun scaled(f: Double): CarPerf = CarPerf(topSpeed * f.pow(1.0 / 3.0), accel * f, brake * f, grip * f)
 
-    /** Throttle acceleration (m/s^2) at speed v: strong low/mid range, nothing left at [topSpeed]. */
+    /** Throttle acceleration (m/s^2) at speed v: traction-limited low down, power-limited above ~50 m/s. */
     fun accelAt(v: Double): Double {
-        val r = (v / topSpeed).coerceIn(0.0, 1.0)
-        return accel * (1.0 - r * r * r).coerceAtLeast(0.0)
+        val powerLimited = accel * 49.0 / max(v, 4.0)
+        val tractionLimited = accel * (1.0 + 0.5 * AERO_K * v * v)
+        return min(powerLimited, tractionLimited)
     }
 
-    /** Brake deceleration (m/s^2) at speed v: much stronger at high speed (downforce, Lap Rat). */
-    fun brakeAt(v: Double): Double = brake * (0.54 + 0.0142 * v)
+    /** Brake deceleration (m/s^2) at speed v: downforce-scaled (see AERO_K). */
+    fun brakeAt(v: Double): Double = brake * (0.60 + 0.60 * AERO_K * v * v)
 
-    /** Aero + rolling drag (m/s^2). */
-    fun dragAt(v: Double): Double = 0.30 + 0.00006 * v * v
+    /** Aero drag + rolling resistance (m/s^2): c_d * v^2, ~6.5 m/s^2 at 320 kph. */
+    fun dragAt(v: Double): Double = 0.20 + 0.00078 * v * v
 
     /** Engine braking when off the throttle (m/s^2): strong in low gears, nearly gone in 8th. */
     fun engineBrakeAt(v: Double): Double {
         val lowGear = (1.0 - v / (topSpeed * 0.86)).coerceIn(0.0, 1.0)
-        return 0.35 + 3.2 * lowGear
+        return 0.30 + 2.0 * lowGear
     }
 
     companion object {
+        /** Downforce: braking grip is multiplied by (1 + AERO_K * v^2). */
+        const val AERO_K = 0.00027
+        /** Lateral downforce: additive cornering grip (m/s^2) per (m/s)^2 of speed^2 (fixed by aero). */
+        const val DOWNFORCE_GRIP = 0.00424
+        /** Gravity. */
+        const val G0 = 9.81
         // Reference (ideal, aero-neutral) 2026 car: ~345 kph top speed
-        val BASE = CarPerf(topSpeed = 96.0, accel = 13.5, brake = 26.0, grip = 37.0)
+        val BASE = CarPerf(topSpeed = 96.0, accel = 14.47, brake = 26.0, grip = 37.0)
     }
 }
 
@@ -146,7 +156,8 @@ class CarSim(val track: Track, val perf: CarPerf) {
         locked = lockedNow
 
         val off = isOffTrack()
-        val gripAll = perf.grip * track.gripScale * (if (off) 0.34 else 1.0) * (if (flatspot) 0.97 else 1.0)
+        // lateral capacity: calibrated mechanical grip + physical downforce (~+27 m/s^2 at 290 kph)
+        val gripAll = (perf.grip * track.gripScale + CarPerf.DOWNFORCE_GRIP * v * v) * (if (off) 0.34 else 1.0) * (if (flatspot) 0.97 else 1.0)
         val lowGear = (1.0 - v / (perf.topSpeed * 0.86)).coerceIn(0.0, 1.0)
 
         // ---- traction: wheelspin and brake-while-turning take grip off the rear axle --------------

@@ -280,7 +280,13 @@ object ReferenceDriver {
         val profile = DoubleArray(g.n)
         for (i in 0 until g.n) {
             val k = abs(g.lineCurv[i])
-            val vc = if (k > 1e-5) sqrt(grip * 0.94 / k) else perf.topSpeed
+            // v^2 k = 0.94 * (grip + DOWNFORCE_GRIP v^2): downforce raises cornering speed with v^2
+            val denom = k - 0.94 * CarPerf.DOWNFORCE_GRIP
+            val vc = when {
+                k <= 1e-5 -> perf.topSpeed
+                denom <= 1e-7 -> perf.topSpeed
+                else -> sqrt(0.94 * grip / denom)
+            }
             profile[i] = min(vc, perf.topSpeed)
         }
         // braking is speed dependent (stronger at high speed), so solve the braking distance

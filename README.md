@@ -63,10 +63,19 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.8.1-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.9.0-debug.apk`.
 
 ## Changelog
 
+- **1.9.0** — Real car mechanics applied (researched: single-track/bicycle model, tyre slip angle curve with peak then fall-off, traction/friction circle, longitudinal weight transfer, downforce aero, Ackermann steering geometry). The physics model now:
+  - **power-limited acceleration**: F1-like ~675 W/kg; launch ≈ 14.5 m/s², ~11.5 m/s² at 180 kph, ~6 at 250 kph, terminal ~344 kph where engine power balances aero drag (c_d 0.00078·v²)
+  - **aero drag when lifting**: ~6.5 m/s² at 320 kph (real F1 drag) plus gear-dependent engine braking (~2.9 m/s² total at 150 kph) — lifting actually slows you
+  - **downforce**: cornering grip = calibrated mechanical grip + fixed aerodynamic grip 0.00424·v² (~+27 m/s² at 290 kph) — same shape as real downforce, so slow corners ~1.6g and fast sweepers ~4.5g
+  - **brakes**: downforce-scaled (15.6 m/s² base → ~50 m/s² at 320 kph), locked wheels slide at 72% efficiency and lose steering
+  - **Ackermann steering geometry drawn**: inside front wheel turns more than the outside (computed from wheelbase 3.6 m / half-track 0.8 m)
+  - wheelspin on corner exit (low gears + throttle > 82% while turning) collapses rear grip (friction circle) → fishtail; braking hard while turning unloads the rear → oversteer
+  - `CarPerf.scaled()` now raises top speed only as power^(1/3) (drag), fixing live-season pace solving
+  - recalibrated: all 23 pole targets still hit within 0.1 s; 28 tests pass (live-season test bound updated: mclaren's 2026 pace delta is +0.29 s, so P5-8 is the honest window)
 - **1.8.1** — Car sprite redrawn so it reads facing forward: tapered nose cone with a low, narrow front wing at the top (front), cockpit ahead of centre, engine cover widening back, and the big rear wing/spoiler (with white endplates and flap slot) at the bottom drawn last so nothing hides it. Previously the teal body covered the rear wing while the front wing's white endplates dominated the top, so it looked like the spoiler was at the front. Front tyres still turn with the steering angle.
 - **1.8.0** — Cornering no longer looks like it's on rails. The camera now follows where the car is actually going (its travel direction along the racing line) instead of the road's centreline tangent, and the car body is drawn rotated by its real slip angle — nose into the corner while gripping, nose out and tail sliding when it lets go — with the sprite pivoting near the rear axle so the nose swings around the back of the car. The front wheels are now real: the car keeps a steering state (front-wheel angle, wheelbase 3.6 m, max lock 24°) that turns toward the racing line's curvature and is rate-limited, the nose yaws only because the front wheels point that way (Ackermann: yaw rate = v·tan(steer)/wheelbase, capped by front grip) — and the front tyres plus the front wing are drawn turned on screen (opposite lock appears when the auto-steer catches a slide). Locked fronts can't turn the wheels (plow straight), wheelspin still steps the rear out. All 28 tests pass; reference pace unchanged (all 23 pole targets hit).
 - **1.7.0** — Engine braking: lifting off the throttle now slows the car straight away instead of letting it hold speed. Coasting decel = aero drag + engine braking that scales with gear: ~2.4 m/s² at 150 kph in 4th (~9 kph/s), ~3.0 m/s² at 80 kph, and ~1.2 m/s² at 320 kph in 8th. Partial throttle now behaves naturally too — 5% power at 150 kph coasts down instead of holding speed; you have to be meaningfully on the throttle to keep it lit. Reference driver / calibration re-solved (all 23 pole targets still hit, 28 tests pass).

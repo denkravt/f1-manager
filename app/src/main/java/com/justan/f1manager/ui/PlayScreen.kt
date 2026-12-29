@@ -67,6 +67,8 @@ import com.justan.f1manager.sim.SessionMode
 import com.justan.f1manager.sim.Track
 import com.justan.f1manager.sim.TrackGeometry
 import kotlin.math.abs
+import kotlin.math.atan
+import kotlin.math.tan
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -1175,11 +1177,21 @@ private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color, brak
         drawRoundRect(Color(0xFF2E3230), topLeft = Offset(x - w * 0.46f, y - len * 0.52f), size = Size(w * 0.07f, len * 0.08f), cornerRadius = CornerRadius(w * 0.02f))
         drawRoundRect(Color(0xFF2E3230), topLeft = Offset(x + w * 0.39f, y - len * 0.52f), size = Size(w * 0.07f, len * 0.08f), cornerRadius = CornerRadius(w * 0.02f))
     }
-    // front tyres (steered)
-    rotate(steerDeg, pivot = Offset(x - w * 0.42f, y - len * 0.25f)) {
+    // front tyres (steered - Ackermann geometry: the inside wheel turns more than the outside)
+    var leftDeg = steerDeg
+    var rightDeg = steerDeg
+    if (abs(steerDeg) > 0.05f) {
+        val wb = 3.6f
+        val halfTrack = 0.8f   // half the front track width (m)
+        val radius = wb / tan(Math.toRadians(abs(steerDeg).toDouble())).toFloat()
+        val inner = Math.toDegrees(atan((wb / (radius - halfTrack).coerceAtLeast(0.5f)).toDouble())).toFloat()
+        val outer = Math.toDegrees(atan((wb / (radius + halfTrack)).toDouble())).toFloat()
+        if (steerDeg > 0f) { leftDeg = inner; rightDeg = outer } else { leftDeg = -inner; rightDeg = -outer }
+    }
+    rotate(leftDeg, pivot = Offset(x - w * 0.42f, y - len * 0.25f)) {
         drawRoundRect(tyre, topLeft = Offset(x - w * 0.55f, y - len * 0.35f), size = Size(w * 0.22f, len * 0.20f), cornerRadius = CornerRadius(w * 0.07f))
     }
-    rotate(steerDeg, pivot = Offset(x + w * 0.42f, y - len * 0.25f)) {
+    rotate(rightDeg, pivot = Offset(x + w * 0.42f, y - len * 0.25f)) {
         drawRoundRect(tyre, topLeft = Offset(x + w * 0.33f, y - len * 0.35f), size = Size(w * 0.22f, len * 0.20f), cornerRadius = CornerRadius(w * 0.07f))
     }
     // rear tyres (wider)

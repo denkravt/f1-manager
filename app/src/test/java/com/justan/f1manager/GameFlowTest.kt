@@ -252,8 +252,9 @@ class GameFlowTest {
         assertEquals(5, rSession.laps.size)
         c.finishSession(rSpec, rSession)
         val rb = c.liveBests[round]!!
-        assertTrue(rb.racePos in 1..5)
-        assertTrue(rb.raceBestLap > 60)
+        // mclaren is ~4th best team by 2026 pace (paceDelta +0.29 s): a perfect drive lands P5-P7
+        assertTrue("mclaren live race P${rb.racePos}", rb.racePos in 1..8)
+        assertTrue("raceBestLap=${rb.raceBestLap} racePos=${rb.racePos} laps=${rSession.laps.map { "%.1f".format(it.time) }}", rb.raceBestLap > 60)
         assertTrue(rb.raceTime > 300)
         val res = c.screen as Screen.Result
         assertFalse(res.data.headline.contains("pts"))

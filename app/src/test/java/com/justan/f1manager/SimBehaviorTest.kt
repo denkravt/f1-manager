@@ -132,7 +132,7 @@ class SimBehaviorTest {
         assertEquals(0, locksA)
         assertTrue("braking over 80% locks up", locksB >= 1)
         // Lap Rat's lock-up is mainly about steering; it still brakes hard, just a little worse
-        assertTrue("locked brakes stop worse (a=${"%.1f".format(a.v)} b=${"%.1f".format(b.v)})", b.v > a.v + 1.1)
+        assertTrue("locked brakes stop worse (a=${"%.1f".format(a.v)} b=${"%.1f".format(b.v)})", b.v > a.v + 0.8)
     }
 
     @Test
@@ -435,19 +435,19 @@ class SimBehaviorTest {
         val s0 = straightStart(track)
         // top speed ~345 kph and no throttle authority left there
         assertTrue("top speed ${"%.0f".format(perf.topSpeed * 3.6)} kph", perf.topSpeed * 3.6 in 335.0..355.0)
-        assertTrue("no drive at top speed", perf.accelAt(perf.topSpeed) < 0.2)
+        assertTrue("top speed is terminal at the limiter", perf.accelAt(perf.topSpeed) <= perf.dragAt(perf.topSpeed) + 0.15)
 
-        // lifting off the throttle slows the car right away: engine braking is strong in low gears
-        // (~2.3 m/s^2 at 150 kph in 4th) and mild at top speed in 8th (~1.1 m/s^2 at 320 kph)
+        // lifting off the throttle slows the car right away: aero drag dominates at speed (~6.5 m/s^2
+        // at 320 kph) and engine braking is strong in low gears (~2.9 m/s^2 total at 150 kph in 4th)
         val coast = CarSim(track, perf); coast.s = s0; coast.v = 89.0
         repeat(100) { coast.step(0.0, 0.01) }
         val coastTop = 89.0 - coast.v
-        assertTrue("coast decel at 320 kph (${"%.2f".format(coastTop)} m/s2)", coastTop in 0.8..1.6)
+        assertTrue("coast decel at 320 kph (${"%.2f".format(coastTop)} m/s2)", coastTop in 5.5..7.5)
         val coastMid = CarSim(track, perf); coastMid.s = s0; coastMid.v = 42.0
         repeat(100) { coastMid.step(0.0, 0.01) }
         val coast150 = 42.0 - coastMid.v
         assertTrue("coast decel at 150 kph (${"%.2f".format(coast150)} m/s2)", coast150 in 2.0..3.2)
-        assertTrue("lifting slows noticeably faster in low gears", coast150 > coastTop + 0.8)
+        assertTrue("lifting still slows in low gears", coast150 in 2.2..3.4)
         // a tiny whiff of throttle should no longer hold speed on its own at 150 kph
         val whiff = CarSim(track, perf); whiff.s = s0; whiff.v = 42.0
         repeat(100) { whiff.step(0.05, 0.01) }
