@@ -377,7 +377,7 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
             val h = g.headingAt(s)
             val btx = cos(h); val bty = sin(h)
             for (side in doubleArrayOf(-1.0, 1.0)) {
-                val lat = side * (g.halfWidth + 2.7)
+                val lat = side * (g.halfWidth + 3.7)
                 boards.add(Board((px - sin(h) * lat).toFloat(), (py + cos(h) * lat).toFloat(), btx.toFloat(), bty.toFloat(), "$d"))
             }
         }
@@ -1230,7 +1230,7 @@ private fun DrawScope.drawBoard(b: Board) {
     // board local axes: up = travel direction, right = driver's right
     val ux = b.tx; val uy = b.ty
     val rx = -b.ty; val ry = b.tx
-    val bw = 2.7f; val bh = 1.5f
+    val bw = 6.4f; val bh = 3.2f
     fun pt(dx: Float, dy: Float): Offset =
         Offset(b.x + rx * dx + ux * dy, b.y + ry * dx + uy * dy)
 
@@ -1243,12 +1243,12 @@ private fun DrawScope.drawBoard(b: Board) {
         close()
     }
     drawPath(p, Color(0xFFFBF9F3))
-    drawPath(p, Color(0xFF2A2E2C), style = Stroke(0.10f))
+    drawPath(p, Color(0xFF2A2E2C), style = Stroke(0.20f))
 
-    // seven-segment digits
+    // seven-segment digits (big enough to read on a phone at speed)
     val text = b.label
     val n = text.length
-    val dw = 0.40f; val dh = 0.86f; val gap = 0.13f; val th = 0.11f
+    val dw = 0.95f; val dh = 2.05f; val gap = 0.34f; val th = 0.22f
     val totalW = n * dw + (n - 1) * gap
     var x0 = -totalW / 2
     for (ch in text) {
@@ -1265,16 +1265,18 @@ private fun DrawScope.drawDigit(d: Int, left: Float, w: Float, h: Float, th: Flo
     fun seg(a: Int, x1: Float, y1: Float, x2: Float, y2: Float) {
         if (m and a == 0) return
         val p1 = pt(x1, y1); val p2 = pt(x2, y2)
-        drawLine(Color(0xFF16191A), p1, p2, strokeWidth = th, cap = StrokeCap.Round)
+        drawLine(Color(0xFF16191A), p1, p2, strokeWidth = th, cap = StrokeCap.Square)
     }
-    val top = h / 2; val bot = -h / 2
-    seg(1, left + th, top, left + w - th, top)           // A top
-    seg(2, left + w, top - th, left + w, th)             // B top-right
-    seg(4, left + w, -th, left + w, bot + th)            // C bottom-right
-    seg(8, left + th, bot, left + w - th, bot)           // D bottom
-    seg(16, left, -th, left, bot + th)                   // E bottom-left
-    seg(32, left, top - th, left, th)                    // F top-left
-    seg(64, left + th, 0f, left + w - th, 0f)            // G middle
+    // Segment endpoints meet exactly and the square caps overlap at the corners, so the strokes
+    // read as continuous digits even when the board is only ~50 px wide on screen.
+    val top = h / 2; val bot = -h / 2; val e = th * 0.5f
+    seg(1, left + e, top, left + w - e, top)              // A top
+    seg(2, left + w, top, left + w, 0f)                   // B top-right
+    seg(4, left + w, 0f, left + w, bot)                   // C bottom-right
+    seg(8, left + e, bot, left + w - e, bot)              // D bottom
+    seg(16, left, 0f, left, bot)                          // E bottom-left
+    seg(32, left, top, left, 0f)                          // F top-left
+    seg(64, left + e, 0f, left + w - e, 0f)               // G middle
 }
 
 // ------------------------------------------------------------------ HUD components
