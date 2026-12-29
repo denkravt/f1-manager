@@ -6,13 +6,35 @@ import com.justan.f1manager.data.GameData
 import com.justan.f1manager.data.LogisticsOrder
 import com.justan.f1manager.data.RoundRecord
 import com.justan.f1manager.data.Upgrade
+import kotlin.math.abs
+import kotlin.math.atan
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.random.Random
 
 data class TimeEntry(val driverId: String, val time: Double)
+
+/** Live on-track world pose of an AI rival car during a 22-car race. */
+data class RivalTrackPose(
+    val driverId: String,
+    val code: String,
+    val teamId: String,
+    val gridPos: Int,
+    val totalDist: Double,
+    val s: Double,
+    val centerLat: Double,
+    val worldX: Double,
+    val worldY: Double,
+    val heading: Double,
+    val steer: Double,
+    val retired: Boolean,
+    val finished: Boolean
+)
 
 data class RaceAi(val driverId: String, val lapTimes: List<Double>, val dnf: Boolean) {
     val total: Double? get() = if (dnf) null else lapTimes.sum()
@@ -30,10 +52,23 @@ data class RaceOutcome(
 
 object CareerSim {
 
-    /** Ideal flying lap time of the reference (base) car at this circuit. */
+    /** Ideal flying lap time of the reference (base) car at this circuit (cached on Track). */
     fun refLap(circuit: Circuit): Double {
         val t = TrackCache.get(circuit)
-        return ReferenceDriver.flyingLapTime(t, CarPerf.BASE)
+        return if (t.refLapSec > 0.0) t.refLapSec else ReferenceDriver.flyingLapTime(t, CarPerf.BASE)
+    }
+
+    /** Background pre-warm so tapping Start Practice / Qualifying / Race transitions with zero lag. */
+    fun prewarmRound(circuit: Circuit, roundIdx: Int, state: CareerState?) {
+        val track = TrackCache.get(circuit)
+        val perf = if (state != null) {
+            playerPerf(circuit, roundIdx, state)
+        } else {
+            val team = GameData.teams.first()
+            playerPerfFor(circuit, refLap(circuit) + team.paceDelta, emptyList())
+        }
+        ReferenceDriver.standingCumTimes(track, perf)
+        TrackCache.standingLoss(circuit)
     }
 
     /** Team development gain in seconds per lap before a given round. */
@@ -198,6 +233,238 @@ object CareerSim {
             }
         }
         return ahead + 1
+    }
+
+    /** Lateral road-centreline offset (m) for 1-based FIA starting grid slot (staggered 2x11 columns). */
+    fun gridSlotCenterLat(gridPos: Int): Double = if (gridPos % 2 == 1) -2.7 else 2.7
+
+    /** Longitudinal arc offset (m) of [slotGridPos] relative to [playerGridPos] at s = 0 (8 m stagger). */
+    fun gridSlotLongOffset(playerGridPos: Int, slotGridPos: Int): Double =
+        (playerGridPos - slotGridPos) * 8.0
+
+    private fun sAtCumTime(geom: TrackGeometry, cumArr: DoubleArray, tau: Double): Double {
+        val n = geom.n
+        val clamped = tau.coerceIn(0.0, 1.0)
+        val targetT = clamped * cumArr[n]
+        var lo = 0
+        var hi = n
+        while (hi - lo > 1) {
+            val mid = (lo + hi) ushr 1
+            if (cumArr[mid] <= targetT) lo = mid else hi = mid
+        }
+        val dtSeg = (cumArr[lo + 1] - cumArr[lo]).coerceAtLeast(1e-6)
+        val f = ((targetT - cumArr[lo]) / dtSeg).coerceIn(0.0, 1.0)
+        return ((lo + f) * geom.ds).coerceIn(0.0, geom.totalLen)
+    }
+
+    /**
+     * Computes live on-track world positions for all 21 rival cars in a race:
+     *  - At [raceElapsed] == 0 (3-2-1 grid countdown), all cars sit in staggered 2x11 FIA grid slots
+     *  - On Lap 1, each rival accelerates off its grid slot along [refStand] to hit its exact Lap 1 time
+     *  - On Laps 2..5, rivals follow the circuit's real braking/cornering speed profile [refFly]
+     *  - Nearby cars pull smoothly into a parallel wheel-to-wheel lane so overtakes never clip sprites
+     *  - DNF cars slow and park off the verge on their retirement lap
+     */
+    fun computeRivalPoses(
+        geom: TrackGeometry,
+        refStand: DoubleArray,
+        refFly: DoubleArray,
+        opponents: List<RaceAi>,
+        grid: List<String>,
+        playerTeamId: String,
+        playerGridPos: Int,
+        raceElapsed: Double,
+        playerS: Double,
+        playerCenterLat: Double
+    ): List<RivalTrackPose> {
+        if (opponents.isEmpty()) return emptyList()
+        val totalLen = geom.totalLen
+        val totalLaps = GameData.RACE_LAPS
+        val pGrid = if (playerGridPos in 1..22) playerGridPos
+        else (grid.indexOf(GameData.PLAYER_ID) + 1).takeIf { it > 0 } ?: 12
+        val gridIndexMap = HashMap<String, Int>(grid.size + 4)
+        for (i in grid.indices) gridIndexMap[grid[i]] = i + 1
+        var nextFallbackSlot = 1
+        val usedSlots = HashSet<Int>(gridIndexMap.values).also { it.add(pGrid) }
+
+        class RawRival(
+            val ai: RaceAi,
+            val rGrid: Int,
+            val gridLongOff: Double,
+            val gridSideLat: Double,
+            var totalDist: Double,
+            var sTrack: Double,
+            var baseLat: Double,
+            var mergeFrac: Double,
+            var retired: Boolean,
+            var finished: Boolean
+        )
+
+        val fallbackLap = refFly[geom.n].coerceAtLeast(50.0)
+        val t = raceElapsed.coerceAtLeast(0.0)
+        val rawList = ArrayList<RawRival>(opponents.size)
+
+        for (ai in opponents) {
+            val rGrid = gridIndexMap[ai.driverId] ?: run {
+                while (nextFallbackSlot in usedSlots) nextFallbackSlot++
+                usedSlots.add(nextFallbackSlot)
+                nextFallbackSlot
+            }
+            val gridLongOff = gridSlotLongOffset(pGrid, rGrid)
+            val gridSideLat = gridSlotCenterLat(rGrid)
+
+            val completedBeforeDnf = ai.lapTimes.size
+            val dnfHash = ((abs(ai.driverId.hashCode() * 31 + 17)) % 100) / 100.0
+            val dnfFrac = 0.22 + 0.58 * dnfHash
+            val dnfStopDist = if (ai.dnf) {
+                completedBeforeDnf * totalLen + dnfFrac * totalLen +
+                        (if (completedBeforeDnf == 0) gridLongOff * (1.0 - dnfFrac) else 0.0)
+            } else Double.MAX_VALUE
+
+            var rawDist: Double
+            var finished = false
+            if (t <= 0.0) {
+                rawDist = gridLongOff
+            } else {
+                var tAcc = 0.0
+                var placed = false
+                rawDist = gridLongOff
+                for (lap in 0 until totalLaps) {
+                    val lapDur = when {
+                        lap < ai.lapTimes.size -> ai.lapTimes[lap]
+                        ai.lapTimes.isNotEmpty() -> ai.lapTimes.last()
+                        else -> fallbackLap + (if (lap == 0) 2.5 else 0.4)
+                    }.coerceAtLeast(20.0)
+                    if (t < tAcc + lapDur) {
+                        val tau = (t - tAcc) / lapDur
+                        if (lap == 0) {
+                            val s0 = sAtCumTime(geom, refStand, tau)
+                            val u = (s0 / totalLen).coerceIn(0.0, 1.0)
+                            rawDist = s0 + gridLongOff * (1.0 - u)
+                        } else {
+                            rawDist = lap * totalLen + sAtCumTime(geom, refFly, tau)
+                        }
+                        placed = true
+                        break
+                    }
+                    tAcc += lapDur
+                }
+                if (!placed) {
+                    finished = !ai.dnf
+                    val coolDur = ((ai.lapTimes.lastOrNull() ?: fallbackLap) * 1.22).coerceAtLeast(30.0)
+                    val coolTau = ((t - tAcc) / coolDur).coerceIn(0.0, 0.96)
+                    rawDist = totalLaps * totalLen + sAtCumTime(geom, refFly, coolTau)
+                }
+            }
+
+            var retired = false
+            val finalDist: Double
+            val pullOff: Double
+            if (ai.dnf && rawDist >= dnfStopDist - 36.0) {
+                finalDist = min(rawDist, dnfStopDist)
+                pullOff = ((rawDist - (dnfStopDist - 36.0)) / 36.0).coerceIn(0.0, 1.0)
+                retired = rawDist >= dnfStopDist - 0.5
+            } else {
+                finalDist = rawDist
+                pullOff = 0.0
+            }
+
+            val sTrack = ((finalDist % totalLen) + totalLen) % totalLen
+            val travel = (finalDist - gridLongOff).coerceAtLeast(0.0)
+            val m = (travel / 80.0).coerceIn(0.0, 1.0)
+            val mSmooth = m * m * (3.0 - 2.0 * m)
+            val lineLat = geom.lineOffAt(sTrack)
+            var cLat = gridSideLat * (1.0 - mSmooth) + lineLat * mSmooth
+            if (pullOff > 0.0) {
+                val parkSide = if (lineLat >= 0.0) 1.0 else -1.0
+                val parkLat = parkSide * (geom.halfWidth + 2.35)
+                val pSmooth = pullOff * pullOff * (3.0 - 2.0 * pullOff)
+                cLat += (parkLat - cLat) * pSmooth
+            }
+
+            rawList.add(
+                RawRival(
+                    ai = ai, rGrid = rGrid, gridLongOff = gridLongOff, gridSideLat = gridSideLat,
+                    totalDist = finalDist, sTrack = sTrack, baseLat = cLat,
+                    mergeFrac = mSmooth, retired = retired, finished = finished
+                )
+            )
+        }
+
+        // Rival-vs-rival pack spacing after launch so cars battling closely go two-wide
+        if (t > 0.4) {
+            val activeOrder = rawList.filter { !it.retired }.sortedByDescending { it.totalDist }
+            for (idx in 1 until activeOrder.size) {
+                val ahead = activeOrder[idx - 1]
+                val curr = activeOrder[idx]
+                val longGap = ahead.totalDist - curr.totalDist
+                if (longGap < 9.5 && (curr.totalDist - curr.gridLongOff) > 22.0) {
+                    val latDiff = abs(curr.baseLat - ahead.baseLat)
+                    if (latDiff < 1.85) {
+                        val env = ((9.5 - longGap) / 9.5).coerceIn(0.0, 1.0)
+                        val side = if (ahead.baseLat > 0.4) -1.0 else if (ahead.baseLat < -0.4) 1.0 else (if (curr.rGrid % 2 == 1) -1.0 else 1.0)
+                        curr.baseLat = (curr.baseLat + side * (2.1 - latDiff) * env)
+                            .coerceIn(-(geom.halfWidth - 1.15), geom.halfWidth - 1.15)
+                    }
+                }
+            }
+        }
+
+        // Rival-vs-player wheel-to-wheel passing corridor so overtakes go cleanly side by side
+        val maxAsphaltLat = geom.halfWidth - 1.10
+        val out = ArrayList<RivalTrackPose>(rawList.size)
+        for (r in rawList) {
+            var cLat = r.baseLat
+            val travel = (r.totalDist - r.gridLongOff).coerceAtLeast(0.0)
+            if (!r.retired && travel > 12.0) {
+                var dPlayer = (r.sTrack - playerS) % totalLen
+                if (dPlayer > totalLen * 0.5) dPlayer -= totalLen
+                if (dPlayer <= -totalLen * 0.5) dPlayer += totalLen
+                if (abs(dPlayer) < 16.0) {
+                    val env = 0.5 * (1.0 + cos(Math.PI * (dPlayer / 16.0)))
+                    if (abs(cLat - playerCenterLat) < 2.50) {
+                        val dir = when {
+                            playerCenterLat > 1.15 -> -1.0
+                            playerCenterLat < -1.15 -> 1.0
+                            r.gridSideLat < 0.0 -> -1.0
+                            else -> 1.0
+                        }
+                        val targetLat = (playerCenterLat + dir * 2.55).coerceIn(-maxAsphaltLat, maxAsphaltLat)
+                        cLat += (targetLat - cLat) * env
+                    }
+                }
+                cLat = cLat.coerceIn(-maxAsphaltLat, maxAsphaltLat)
+            }
+
+            val (wx, wy) = geom.centerPoint(r.sTrack, cLat)
+            val roadH = geom.headingAt(r.sTrack)
+            val lineH = geom.lineHeadingAt(r.sTrack)
+            var dh = lineH - roadH
+            while (dh > Math.PI) dh -= 2.0 * Math.PI
+            while (dh < -Math.PI) dh += 2.0 * Math.PI
+            val heading = roadH + dh * r.mergeFrac
+            val steer = if (r.retired || t <= 0.0) 0.0 else atan(3.6 * geom.lineCurvAt(r.sTrack)).coerceIn(-0.42, 0.42)
+            val driver = GameData.driverById[r.ai.driverId]
+            val teamId = GameData.driverTeam(r.ai.driverId, playerTeamId)
+            out.add(
+                RivalTrackPose(
+                    driverId = r.ai.driverId,
+                    code = driver?.code ?: r.ai.driverId.take(3).uppercase(),
+                    teamId = teamId,
+                    gridPos = r.rGrid,
+                    totalDist = r.totalDist,
+                    s = r.sTrack,
+                    centerLat = cLat,
+                    worldX = wx,
+                    worldY = wy,
+                    heading = heading,
+                    steer = steer,
+                    retired = r.retired,
+                    finished = r.finished
+                )
+            )
+        }
+        return out
     }
 
     // ------------------------------------------------------------- standings

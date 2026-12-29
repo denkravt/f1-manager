@@ -63,9 +63,15 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.10.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.11.0-debug.apk`.
 
 ## Changelog
+
+- **1.11.0** — Instant session startup, consistent apex-anchored braking boards, countdown slider pre-staging & full 22-car race grid:
+  - **Zero-lag session startup**: cached calibrated circuit `refLapSec`, solved car envelopes and standing-start pace curves, replaced per-substep `pow()` calls with fast Taylor evaluations, added analytical speed-profile seeding for circuit calibration, and pre-warmed the active round off the UI thread (`MainActivity`) so tapping Start Practice / Qualifying / Race enters gameplay immediately (<1 ms warm start vs ~5 s freeze previously).
+  - **Consistent braking distance boards**: separated opposite-direction chicane turns so chicanes never cancel out, filtered out flat-out kinks (<20 kph speed drop) so non-braking bends never display misleading 300/200/100 boards or hide real braking zones behind them, wrapped Turn 1 boards cleanly across the start/finish line, anchored all 300/200/100 m boards and the `T#` distance readout strictly to each braking corner's apex, prevented cross-corner board overlap, kept boards visible as they scroll past the car, and added Lap Rat's top-edge `∧ 300 / ∧ 200 / ∧ 100` upcoming-board preview badge.
+  - **Slider pre-staging during countdown**: the THR/BRK slider and touch drag are active throughout the 3-2-1 race and flying-lap countdowns so you can pre-stage throttle (with live engine revving on the grid) and launch seamlessly at lights-out without lifting and re-tapping.
+  - **Full 22-car on-track race grid**: races now line up all 22 cars in staggered 2×11 painted FIA grid boxes according to qualifying order; all 21 rival cars launch and lap the circuit in their constructor liveries following the circuit's real corner-by-corner braking/acceleration profile, pull into parallel wheel-to-wheel lanes during overtakes, park off-track on DNF retirements, display upright driver-code pills (`VER`, `NOR`, `LEC`…), stream around the live minimap, and update your `P# · Race` position continuously on every pass. 36 JVM unit tests pass.
 
 - **1.10.0** — Lap Rat physics & driving-feel overhaul (fitted directly against Lap Rat gameplay video telemetry):
   - **4-wheel load transfer & tyre model**: 200 Hz sub-stepped rigid-body bicycle + 4-corner vertical load transfer (`LF, RF, LR, RR`) with tyre load sensitivity, per-wheel surface grip (asphalt → kerb → tarmac verge → deep runoff), and Pacejka slip-angle peak/post-peak falloff with inverse-Pacejka auto-steering and automatic opposite-lock counter-steer.

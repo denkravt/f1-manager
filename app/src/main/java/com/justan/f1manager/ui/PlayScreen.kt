@@ -53,7 +53,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +66,7 @@ import com.justan.f1manager.sim.CareerSim
 import com.justan.f1manager.sim.EventKind
 import com.justan.f1manager.sim.HotLapSession
 import com.justan.f1manager.sim.ReferenceDriver
+import com.justan.f1manager.sim.RivalTrackPose
 import com.justan.f1manager.sim.SessionMode
 import com.justan.f1manager.sim.Track
 import com.justan.f1manager.sim.TrackCorner
@@ -129,7 +133,16 @@ private class InputController {
 
 private data class Seg(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val color: Color, val w: Float)
 
-private class Board(val x: Float, val y: Float, val tx: Float, val ty: Float, val label: String, val s: Double, val side: Int)
+private class Board(
+    val x: Float,
+    val y: Float,
+    val tx: Float,
+    val ty: Float,
+    val label: String,
+    val distMeters: Int,
+    val cornerNum: Int,
+    val s: Double
+)
 
 /** Pre-allocated ring buffer of persistent world-space per-wheel asphalt skid marks (LF, RF, LR, RR). */
 private class SkidTrail(private val cap: Int = 800) {
@@ -202,8 +215,10 @@ private class TrackWorld(
     val paint: List<Pair<Path, Color>>,
     val buildings: List<Pair<Path, Color>>,
     val checker: List<Pair<Path, Color>>,
+    val gridBoxes: List<Path>,
     val boards: List<Board>,
     val corners: List<TrackCorner>,
+    val brakingCorners: List<TrackCorner>,
     val refStand: DoubleArray,
     val refFly: DoubleArray,
     val mini: Path,
@@ -227,22 +242,47 @@ private class TrackWorld(
     fun miniPoint(x: Double, y: Double): Offset =
         Offset((0.5 + (x - midX) / span).toFloat(), (0.5 + (y - midY) / span).toFloat())
 
-    /** Nearest corner ahead (or the one you are currently in); null if the track has no detected corners. */
+    /**
+     * Nearest corner apex ahead (matches Lap Rat: distance counts smoothly all the way down to 0 m
+     * at the apex — so passing the 300/200/100 boards reads 300/200/100 m — then advances to the next turn).
+     */
     fun nextCorner(s: Double): Pair<TrackCorner, Double>? {
         if (corners.isEmpty()) return null
-        for (c in corners) {
-            val inside = if (c.exitS <= totalLen) (s >= c.entryS && s <= c.exitS)
-            else (s >= c.entryS || s <= c.exitS - totalLen)
-            if (inside) return c to 0.0
-        }
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
         var best: TrackCorner? = null
         var bestD = Double.MAX_VALUE
         for (c in corners) {
-            var d = c.entryS - s
-            if (d < 0) d += totalLen
-            if (d < bestD) { bestD = d; best = c }
+            var d = c.apexS - ss
+            if (d < -4.0) d += totalLen
+            val clamped = d.coerceAtLeast(0.0)
+            if (clamped < bestD) { bestD = clamped; best = c }
         }
         return best?.let { it to bestD }
+    }
+
+    /** Nearest upcoming corner that actually requires braking (ignores flat-out kinks). */
+    fun nextBrakingCorner(s: Double): Pair<TrackCorner, Double>? {
+        if (brakingCorners.isEmpty()) return null
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        var best: TrackCorner? = null
+        var bestD = Double.MAX_VALUE
+        for (c in brakingCorners) {
+            var d = c.apexS - ss
+            if (d < -6.0) d += totalLen
+            val clamped = d.coerceAtLeast(0.0)
+            if (clamped < bestD) { bestD = clamped; best = c }
+        }
+        return best?.let { it to bestD }
+    }
+
+    /** Signed arc-length offset from [fromS] to [toS] wrapped into (-totalLen/2, +totalLen/2]. */
+    fun signedDeltaS(fromS: Double, toS: Double): Double {
+        var d = (toS - fromS) % totalLen
+        if (d > totalLen * 0.5) d -= totalLen
+        if (d <= -totalLen * 0.5) d += totalLen
+        return d
     }
 }
 
@@ -379,23 +419,56 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
         }
     }
 
-    val corners = g.corners
-
-    // 300 / 200 / 100 braking boards before every corner, both sides
-    val boards = ArrayList<Board>()
-    for (c in corners) {
-        for (d in intArrayOf(300, 200, 100)) {
-            val sb = c.entryS - d
-            if (sb < 0) continue
-            val s = sb % totalLen
-            val (px, py) = g.centerPoint(s, 0.0)
-            val h = g.headingAt(s)
-            val btx = cos(h); val bty = sin(h)
-            for (side in doubleArrayOf(-1.0, 1.0)) {
-                val lat = side * (g.halfWidth + 3.7)
-                boards.add(Board((px - sin(h) * lat).toFloat(), (py + cos(h) * lat).toFloat(), btx.toFloat(), bty.toFloat(), "$d", s, side.toInt()))
-            }
+    // painted FIA 2x11 staggered starting grid boxes in Race mode
+    val gridBoxes = ArrayList<Path>()
+    if (spec.mode == SessionMode.RACE) {
+        val pGrid = if (spec.playerGridPos in 1..22) spec.playerGridPos else 12
+        val halfBoxW = 1.28
+        val frontOff = 2.65
+        val wingLen = 2.30
+        for (slot in 1..22) {
+            val sSlot = ((CareerSim.gridSlotLongOffset(pGrid, slot) % totalLen) + totalLen) % totalLen
+            val latSlot = CareerSim.gridSlotCenterLat(slot)
+            val sFront = ((sSlot + frontOff) % totalLen + totalLen) % totalLen
+            val sBack = ((sFront - wingLen) % totalLen + totalLen) % totalLen
+            val (flX, flY) = g.centerPoint(sFront, latSlot - halfBoxW)
+            val (frX, frY) = g.centerPoint(sFront, latSlot + halfBoxW)
+            val (blX, blY) = g.centerPoint(sBack, latSlot - halfBoxW)
+            val (brX, brY) = g.centerPoint(sBack, latSlot + halfBoxW)
+            gridBoxes.add(
+                Path().apply {
+                    moveTo(blX.toFloat(), blY.toFloat())
+                    lineTo(flX.toFloat(), flY.toFloat())
+                    lineTo(frX.toFloat(), frY.toFloat())
+                    lineTo(brX.toFloat(), brY.toFloat())
+                }
+            )
         }
+    }
+
+    val corners = g.corners
+    val brakingCorners = ReferenceDriver.brakingCorners(spec.track, spec.perf)
+
+    // 300 / 200 / 100 m braking boards on the right-hand side, consistently anchored to each
+    // braking corner's apex (wrapping Turn 1 across s = 0, skipping flat-out kinks & overlaps)
+    val boardSpecs = ReferenceDriver.buildBrakingBoards(spec.track, spec.perf)
+    val boards = ArrayList<Board>(boardSpecs.size)
+    for (bs in boardSpecs) {
+        val (px, py) = g.centerPoint(bs.s, 0.0)
+        val h = g.headingAt(bs.s)
+        val lat = g.halfWidth + 3.7
+        boards.add(
+            Board(
+                x = (px - sin(h) * lat).toFloat(),
+                y = (py + cos(h) * lat).toFloat(),
+                tx = cos(h).toFloat(),
+                ty = sin(h).toFloat(),
+                label = "${bs.distMeters}",
+                distMeters = bs.distMeters,
+                cornerNum = bs.cornerNum,
+                s = bs.s
+            )
+        )
     }
 
     // reference pace (standing + flying) scaled so the perfect flying lap equals the player's target
@@ -420,7 +493,7 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
     mini.close()
 
     return TrackWorld(
-        center, lineP, curbs, paintRuns, buildings, checker, boards, corners,
+        center, lineP, curbs, paintRuns, buildings, checker, gridBoxes, boards, corners, brakingCorners,
         refStand, refFly, mini, midX, midY, span, g.ds, n, totalLen
     )
 }
@@ -506,10 +579,17 @@ fun PlayScreen(
             timeLimitSec = GameData.PRACTICE_SECONDS,
             attempts = GameData.QUALI_ATTEMPTS,
             totalLaps = GameData.RACE_LAPS
-        ).also { it.begin() }
+        ).also { s ->
+            s.begin()
+            if (spec.mode == SessionMode.RACE) {
+                val pGrid = if (spec.playerGridPos in 1..22) spec.playerGridPos else 12
+                s.sim.lat = CareerSim.gridSlotCenterLat(pGrid) - spec.track.geom.lineOffAt(0.0)
+            }
+        }
     }
     val input = remember(spec) { InputController() }
     val world = remember(spec) { buildWorld(spec) }
+    val textMeasurer = rememberTextMeasurer()
     val geom = spec.track.geom
     val teamColor = Color(GameData.teamById[spec.teamId]?.color ?: 0xFF1F5A3D)
 
@@ -529,10 +609,11 @@ fun PlayScreen(
     var soundOn by remember { mutableStateOf(true) }
 
     // smoothed, frame-interpolated view state (kills fixed-step judder and camera jitter)
-    var viewS by remember(spec) { mutableFloatStateOf(0f) }
-    var viewLat by remember(spec) { mutableFloatStateOf(0f) }
+    var viewS by remember(spec) { mutableFloatStateOf(session.sim.s.toFloat()) }
+    var viewLat by remember(spec) { mutableFloatStateOf(session.sim.lat.toFloat()) }
     var viewV by remember(spec) { mutableFloatStateOf(0f) }
     var viewHead by remember(spec) { mutableFloatStateOf(session.sim.noseHeading().toFloat()) }
+    var visibleAheadMeters by remember(spec) { mutableFloatStateOf(95f) }
     val skidTrail = remember(spec) { SkidTrail() }
     val audio = remember(spec) { DriveAudio() }
     DisposableEffect(spec) {
@@ -575,9 +656,13 @@ fun PlayScreen(
 
                 if (session.phase == HotLapSession.Phase.RUNNING) {
                     if (blockingCountdown) {
-                        countdown -= dt.toFloat()
-                        input.target = 0f; input.dragging = false
+                        val nextCd = countdown - dt.toFloat()
+                        countdown = nextCd
+                        // Allow pre-staging throttle/brake freely during the 3-2-1 start countdown!
                         input.update(dt.toFloat())
+                        if (nextCd <= 0f) {
+                            session.forceStart()
+                        }
                     } else {
                         input.update(dt.toFloat())
                         val mul = if (fastForward) 2.0 else 1.0
@@ -659,7 +744,8 @@ fun PlayScreen(
                 audio.offTrack = sim.offTrack
                 audio.kerb = kerbAudio
                 audio.slide = max(abs(atan2(sim.latVel, max(viewV.toDouble(), 15.0))) * 2.5, abs(sim.yaw) * 0.9).toFloat().coerceIn(0f, 1f)
-                audio.running = session.phase == HotLapSession.Phase.RUNNING && !blockingCountdown && session.started
+                audio.running = session.phase == HotLapSession.Phase.RUNNING &&
+                        ((!blockingCountdown && session.started) || (blockingCountdown && input.value > 0.04f))
 
                 if (session.pendingPracticeOffToast) {
                     session.pendingPracticeOffToast = false
@@ -737,11 +823,6 @@ fun PlayScreen(
     val liveDelta = if (running && started) session.lapClock - world.refAt(flying, sim.s) else 0.0
     val projected = expectedLap + liveDelta
     val pacePos = pacePosition(expectedLap, projected)
-    val livePos = if (spec.mode == SessionMode.RACE) {
-        if (session.laps.isEmpty()) spec.playerGridPos
-        else CareerSim.liveRacePosition(spec.raceOpponents, session.raceLapsTotal(), session.laps.size)
-    } else pacePos
-
     val viewSd = viewS.toDouble()
     val viewLatd = viewLat.toDouble()
     val viewVd = viewV.toDouble()
@@ -750,12 +831,47 @@ fun PlayScreen(
     val head = viewHead.toDouble()
     val kerbNow = onKerb(geom, viewSd, viewLatd)
     val speedFrac = (viewVd / session.perf.topSpeed).coerceIn(0.0, 1.0).toFloat()
+
+    // Live 22-car grid & on-track rivals for Race mode
+    val rawPlayerLap = if (session.laps.size > 0 && viewSd > world.totalLen * 0.75 && sim.s < world.totalLen * 0.25) {
+        session.laps.size - 1
+    } else {
+        session.laps.size
+    }
+    val playerTotalDist = rawPlayerLap * world.totalLen + viewSd
+    val playerCenterLat = geom.lineOffAt(viewSd) + viewLatd
+    val rivalPoses: List<RivalTrackPose> = if (spec.mode == SessionMode.RACE) {
+        CareerSim.computeRivalPoses(
+            geom = geom,
+            refStand = world.refStand,
+            refFly = world.refFly,
+            opponents = spec.raceOpponents,
+            grid = spec.grid,
+            playerTeamId = spec.teamId,
+            playerGridPos = spec.playerGridPos,
+            raceElapsed = if (started) session.elapsed else 0.0,
+            playerS = viewSd,
+            playerCenterLat = playerCenterLat
+        )
+    } else emptyList()
+
+    val livePos = if (spec.mode == SessionMode.RACE) {
+        if (!started) {
+            if (spec.playerGridPos in 1..22) spec.playerGridPos else 12
+        } else if (session.phase == HotLapSession.Phase.FINISHED) {
+            CareerSim.liveRacePosition(spec.raceOpponents, session.raceLapsTotal(), session.laps.size)
+        } else {
+            1 + rivalPoses.count { !it.retired && it.totalDist > playerTotalDist }
+        }
+    } else pacePos
+
     // travel direction vs the line (gamma) and nose vs travel (yaw): the car visibly points into a
     // slide and rotates with the tail stepping out
     val slip = sim.gamma.coerceIn(-1.0, 1.0)
     val slideAmt = (abs(slip) * 2.4 + abs(sim.yaw) * 1.2).coerceIn(0.0, 1.0).toFloat()
     val slidingNow = slideAmt > 0.18f || sim.locked
-    val controlsActive = running && !session.approaching && countdown <= 0f
+    // Slider is active throughout RUNNING — including the 3-2-1 start countdown & flying run-up
+    val controlsActive = running
     val cdNumber = when {
         !running -> 0
         session.approaching -> {
@@ -787,6 +903,7 @@ fun PlayScreen(
             // Lap Rat camera framing: car centered-lower on screen so you get maximum look-ahead
             val fx = w * 0.48f + sin(timeSec * 34f) * shake
             val fy = h * 0.65f + cos(timeSec * 29f) * shake
+            visibleAheadMeters = (h * 0.65f) / max(camScale, 1f)
             val rotDeg = (-Math.toDegrees(head) - 90.0).toFloat()
 
             withTransform({
@@ -812,8 +929,11 @@ fun PlayScreen(
                 // track edge (white line under asphalt)
                 drawPath(world.center, MapWhite, style = Stroke(hw * 2f + 0.55f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 drawPath(world.center, MapAsphalt, style = Stroke(hw * 2f - 0.25f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                // start/finish chequer
+                // start/finish chequer + FIA starting grid boxes
                 for ((path, col) in world.checker) drawPath(path, col)
+                for (gb in world.gridBoxes) {
+                    drawPath(gb, MapWhite.copy(alpha = 0.78f), style = Stroke(0.22f, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+                }
                 // kerbs
                 for (c in world.curbs) drawLine(c.color, Offset(c.x1, c.y1), Offset(c.x2, c.y2), strokeWidth = c.w, cap = StrokeCap.Butt)
                 // racing line
@@ -835,15 +955,79 @@ fun PlayScreen(
                         )
                     }
                 }
-                // braking boards: only the next corner's set, right-hand side only, and only if still
-                // ahead of the car - the rest of the circuit's boards stay out of the way
-                val ahead = world.nextCorner(viewSd)?.second ?: 0.0
-                for (b in world.boards) {
-                    if (b.side < 0) continue
-                    val rel = ((b.s - viewSd) % geom.totalLen + geom.totalLen) % geom.totalLen
-                    if (rel > ahead + 30.0) continue
-                    if (rel > geom.totalLen - 40.0) continue
-                    drawBoard(b)
+                // braking boards: strictly the upcoming braking corner's boards on the right-hand
+                // side, kept visible until they scroll cleanly off the bottom edge behind the car
+                val targetBrakeCorner = world.nextBrakingCorner(viewSd)?.first
+                if (targetBrakeCorner != null) {
+                    for (b in world.boards) {
+                        if (b.cornerNum != targetBrakeCorner.num) continue
+                        val signedRel = world.signedDeltaS(viewSd, b.s)
+                        if (signedRel in -48.0..380.0) {
+                            drawBoard(b)
+                        }
+                    }
+                }
+
+                // 21 rival F1 cars in team liveries during Race mode
+                if (rivalPoses.isNotEmpty()) {
+                    val rivalLen = 5.0f
+                    val rivalW = rivalLen * 0.36f
+                    for (rp in rivalPoses) {
+                        val dxW = rp.worldX - carX
+                        val dyW = rp.worldY - carY
+                        if (dxW * dxW + dyW * dyW > 300.0 * 300.0) continue
+                        val rCol = Color(GameData.teamById[rp.teamId]?.color ?: 0xFF555555)
+                        val bodyCol = if (rp.retired) rCol.copy(alpha = 0.58f) else rCol
+                        val carRotDeg = (Math.toDegrees(rp.heading) + 90.0).toFloat()
+                        withTransform({
+                            translate(rp.worldX.toFloat(), rp.worldY.toFloat())
+                            rotate(carRotDeg, pivot = Offset.Zero)
+                        }) {
+                            drawCar(Offset.Zero, rivalLen, rivalW, bodyCol, brake = 0f, steer = rp.steer.toFloat())
+                        }
+                    }
+                }
+            }
+
+            // Upright screen-space driver code badges (VER, NOR, LEC...) next to nearby rival cars
+            if (rivalPoses.isNotEmpty()) {
+                val rotRad = Math.toRadians(rotDeg.toDouble())
+                val cosR = cos(rotRad)
+                val sinR = sin(rotRad)
+                val tagStyle = TextStyle(fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+                for (rp in rivalPoses) {
+                    val dx = rp.worldX - carX
+                    val dy = rp.worldY - carY
+                    if (dx * dx + dy * dy > 140.0 * 140.0) continue
+                    val sx = (fx + (dx * cosR - dy * sinR) * camScale).toFloat()
+                    val sy = (fy + (dx * sinR + dy * cosR) * camScale).toFloat()
+                    if (sx < 16f || sx > w - 16f || sy < 16f || sy > h - 16f) continue
+                    val label = if (rp.retired) "${rp.code} DNF" else rp.code
+                    val layout = textMeasurer.measure(label, style = tagStyle)
+                    val padX = 5.dp.toPx()
+                    val padY = 1.5.dp.toPx()
+                    val dotW = 4.dp.toPx()
+                    val pillW = layout.size.width + padX * 2 + dotW + 3.dp.toPx()
+                    val pillH = layout.size.height + padY * 2
+                    val px = sx - pillW * 0.5f
+                    val py = sy - max(5.0f * camScale, 20.dp.toPx()) * 0.58f - pillH - 3.dp.toPx()
+                    drawRoundRect(
+                        HudBg.copy(alpha = 0.90f),
+                        topLeft = Offset(px, py),
+                        size = Size(pillW, pillH),
+                        cornerRadius = CornerRadius(4.dp.toPx())
+                    )
+                    val tCol = Color(GameData.teamById[rp.teamId]?.color ?: 0xFF555555)
+                    drawRoundRect(
+                        tCol,
+                        topLeft = Offset(px + 3.dp.toPx(), py + 2.5.dp.toPx()),
+                        size = Size(dotW, pillH - 5.dp.toPx()),
+                        cornerRadius = CornerRadius(2.dp.toPx())
+                    )
+                    drawText(
+                        textLayoutResult = layout,
+                        topLeft = Offset(px + padX + dotW + 2.dp.toPx(), py + padY)
+                    )
                 }
             }
 
@@ -921,7 +1105,7 @@ fun PlayScreen(
                     onDragStart = { input.dragging = true },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        if (session.phase == HotLapSession.Phase.RUNNING && !session.approaching && countdown <= 0f) {
+                        if (session.phase == HotLapSession.Phase.RUNNING) {
                             input.target = (input.target - dragAmount.y / (size.height * 0.15f)).coerceIn(-1f, 1f)
                         }
                     },
@@ -954,9 +1138,57 @@ fun PlayScreen(
             // next corner is always relative to the rendered car (so the run-up shows T1 counting down)
             val cornerInfo = world.nextCorner(viewSd)
             TrackPanel(
-                spec, world, cornerInfo, carX, carY, teamColor,
+                spec, world, cornerInfo, carX, carY, teamColor, rivalPoses,
                 Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 6.dp)
             )
+
+            // Lap Rat top-edge upcoming distance-board preview (^ 300 -> ^ 200 -> ^ 100):
+            // warns you before each board enters the top of the viewport at 300+ kph, then hands off
+            // to the next board the moment the physical roadside sign scrolls onto the screen.
+            val previewBoardLabel = run {
+                if (!running || cdNumber > 0) null
+                else if (abs(geom.interp(geom.curv, viewSd)) >= 0.0065) null
+                else {
+                    val target = world.nextBrakingCorner(viewSd)?.first
+                    if (target == null) null
+                    else {
+                        val topEdgeM = visibleAheadMeters.toDouble()
+                        var nearestOffscreen: Board? = null
+                        var nearestDist = Double.MAX_VALUE
+                        for (b in world.boards) {
+                            if (b.cornerNum != target.num) continue
+                            val rel = world.signedDeltaS(viewSd, b.s)
+                            if (rel > topEdgeM + 2.0 && rel <= topEdgeM + 175.0 && rel < nearestDist) {
+                                nearestDist = rel
+                                nearestOffscreen = b
+                            }
+                        }
+                        nearestOffscreen?.label
+                    }
+                }
+            }
+            if (previewBoardLabel != null) {
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 8.dp, end = 24.dp),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFFFBF9F3))
+                            .border(1.4.dp, Color(0xFF23272A), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            "∧ $previewBoardLabel",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = HudInk,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+                }
+            }
 
             // countdown (race: pre-start 3-2-1; flying laps: 3-2-1 over the run-up to the line)
             if (running && cdNumber > 0) {
@@ -995,7 +1227,8 @@ fun PlayScreen(
                         }
                         VSpace(6.dp)
                         Text(
-                            "Drag up = throttle · down = brake · release = coast",
+                            if (cdNumber > 0) "Pre-stage throttle on the slider during 3-2-1!"
+                            else "Drag up = throttle · down = brake · release = coast",
                             fontSize = 10.sp, color = HudSoft, textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1276,13 +1509,13 @@ private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color, brak
     // ---- body: tapered nose at the top, engine cover running back to the rear wing ----
     val body = Path().apply {
         moveTo(x, y - len * 0.44f)                       // nose tip
-        quadraticBezierTo(x + w * 0.10f, y - len * 0.34f, x + w * 0.24f, y - len * 0.24f)
+        quadraticTo(x + w * 0.10f, y - len * 0.34f, x + w * 0.24f, y - len * 0.24f)
         lineTo(x + w * 0.34f, y - len * 0.06f)
         lineTo(x + w * 0.34f, y + len * 0.34f)           // right flank to the rear wing
         lineTo(x - w * 0.34f, y + len * 0.34f)
         lineTo(x - w * 0.34f, y - len * 0.06f)
         lineTo(x - w * 0.24f, y - len * 0.24f)
-        quadraticBezierTo(x - w * 0.10f, y - len * 0.34f, x, y - len * 0.44f)
+        quadraticTo(x - w * 0.10f, y - len * 0.34f, x, y - len * 0.44f)
         close()
     }
     drawPath(body, team)
@@ -1377,6 +1610,7 @@ private fun TrackPanel(
     carX: Double,
     carY: Double,
     teamColor: Color,
+    rivalPoses: List<RivalTrackPose>,
     modifier: Modifier = Modifier
 ) {
     val geom = spec.track.geom
@@ -1427,7 +1661,17 @@ private fun TrackPanel(
                 // start line marker
                 val startPt = world.miniPoint(geom.x[0], geom.y[0])
                 drawCircle(HudSoft.copy(alpha = 0.8f), radius = 3.4f, center = Offset(startPt.x * 100f, startPt.y * 100f))
-                // player
+                // 21 rival cars around the circuit in Race mode
+                for (rp in rivalPoses) {
+                    val mp = world.miniPoint(rp.worldX, rp.worldY)
+                    val rCol = Color(GameData.teamById[rp.teamId]?.color ?: 0xFF666666)
+                    drawCircle(
+                        if (rp.retired) rCol.copy(alpha = 0.38f) else rCol,
+                        radius = 2.7f,
+                        center = Offset(mp.x * 100f, mp.y * 100f)
+                    )
+                }
+                // player (drawn on top)
                 val p = world.miniPoint(carX, carY)
                 drawCircle(Color.Black.copy(alpha = 0.55f), radius = 6.0f, center = Offset(p.x * 100f, p.y * 100f))
                 drawCircle(teamColor, radius = 4.2f, center = Offset(p.x * 100f, p.y * 100f))
@@ -1471,11 +1715,14 @@ private fun CornerGlyph(corner: TrackCorner, geom: TrackGeometry, modifier: Modi
 private fun ThrottleSlider(value: Float, enabled: Boolean, input: InputController, modifier: Modifier = Modifier) {
     // Touch anywhere on the wide right-hand strip: the thumb jumps straight under the finger and
     // tracks its Y exactly (top = 100% throttle, centre = coast, bottom = 100% brake).
+    // Keyed on Unit so holding throttle across countdown -> GO! never drops or restarts the gesture.
+    var isEnabled by remember { mutableStateOf(enabled) }
+    isEnabled = enabled
     Box(
-        modifier.pointerInput(enabled) {
+        modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                if (!enabled) return@awaitEachGesture
+                if (!isEnabled) return@awaitEachGesture
                 down.consume()
                 input.dragging = true
                 fun apply(y: Float) {

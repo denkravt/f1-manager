@@ -596,4 +596,134 @@ class SimBehaviorTest {
         assertTrue("race records spin event", sawRaceSpin)
         assertEquals("race does not end on spin", HotLapSession.Phase.RUNNING, r.phase)
     }
+
+    @Test
+    fun sessionStartupAndPrewarmEliminateFreeze() {
+        TrackCache.clear()
+        val circuit = GameData.circuitById["monza"] ?: GameData.circuitById["italy"]!!
+        val state = com.justan.f1manager.data.CareerState("mclaren", "piastri").also { it.initStandings() }
+        CareerSim.confirmLogistics(state, 0, "air", "economy", "3star")
+
+        // Background pre-warm (what MainActivity runs while viewing the hub)
+        val tCold0 = System.nanoTime()
+        CareerSim.prewarmRound(circuit, 0, state)
+        val coldMs = (System.nanoTime() - tCold0) / 1_000_000.0
+
+        // Once pre-warmed, Practice / Qualifying / Race setup + standingCumTimes is instantaneous
+        val tWarm0 = System.nanoTime()
+        val track = TrackCache.get(circuit)
+        val perf = CareerSim.playerPerf(circuit, 0, state)
+        val prac = CareerSim.buildPracticeOpponents(circuit, 0, state)
+        val quali = CareerSim.buildQualiOpponents(circuit, 0, state)
+        val race = CareerSim.buildRaceOpponents(circuit, 0, state)
+        val stand = ReferenceDriver.standingCumTimes(track, perf)
+        val warmMs = (System.nanoTime() - tWarm0) / 1_000_000.0
+
+        println("session setup: coldPrewarm=${"%.1f".format(coldMs)}ms warmStart=${"%.2f".format(warmMs)}ms")
+        assertEquals(21, prac.size)
+        assertEquals(21, quali.size)
+        assertEquals(21, race.size)
+        assertTrue(stand.last() > 50.0)
+        assertTrue("cold prewarm fast (${coldMs}ms)", coldMs < 1500.0)
+        assertTrue("warm session start instantaneous (${warmMs}ms)", warmMs < 40.0)
+    }
+
+    @Test
+    fun brakingDistanceBoardsAreConsistentApexAnchoredAndNonOverlappingOnEveryCircuit() {
+        for (c in GameData.circuits) {
+            val track = TrackCache.get(c)
+            val g = track.geom
+            val totalLen = g.totalLen
+            val bCorners = ReferenceDriver.brakingCorners(track, CarPerf.BASE)
+            val boards = ReferenceDriver.buildBrakingBoards(track, CarPerf.BASE)
+            assertTrue("${c.id} has braking corners", bCorners.isNotEmpty())
+            assertTrue("${c.id} has braking boards", boards.isNotEmpty())
+
+            val brakeCornerNums = bCorners.map { it.num }.toSet()
+            for (b in boards) {
+                assertTrue("${c.id} board belongs to a real braking corner (not a flat-out kink)", b.cornerNum in brakeCornerNums)
+                val distToApex = ((b.apexS - b.s) % totalLen + totalLen) % totalLen
+                assertEquals("${c.id} T${b.cornerNum} ${b.distMeters}m board exact distance to apex", b.distMeters.toDouble(), distToApex, 0.05)
+            }
+
+            // For each braking corner, its boards must sit strictly after the previous braking corner's apex
+            // and descend monotonically (300 -> 200 -> 100) with zero cross-corner interleaving
+            for (i in bCorners.indices) {
+                val curr = bCorners[i]
+                val prev = bCorners[(i - 1 + bCorners.size) % bCorners.size]
+                val gap = if (bCorners.size > 1) ((curr.apexS - prev.apexS) % totalLen + totalLen) % totalLen else totalLen
+                val cBoards = boards.filter { it.cornerNum == curr.num }
+                var lastDist = Int.MAX_VALUE
+                for (b in cBoards) {
+                    assertTrue("${c.id} T${curr.num} boards strictly descending", b.distMeters < lastDist)
+                    lastDist = b.distMeters
+                    val afterPrevApex = ((b.s - prev.apexS) % totalLen + totalLen) % totalLen
+                    assertTrue(
+                        "${c.id} T${curr.num} ${b.distMeters}m board never sits behind previous braking apex (afterPrev=$afterPrevApex gap=$gap)",
+                        bCorners.size == 1 || (afterPrevApex > 25.0 && afterPrevApex < gap)
+                    )
+                }
+            }
+        }
+        // China T1 sits ~80-130m after s=0, so its 200m/300m boards must wrap before s=0 instead of being dropped
+        val china = TrackCache.get(GameData.circuitById["china"]!!)
+        val chinaT1 = ReferenceDriver.brakingCorners(china, CarPerf.BASE).first()
+        val chinaT1Boards = ReferenceDriver.buildBrakingBoards(china, CarPerf.BASE).filter { it.cornerNum == chinaT1.num }
+        assertTrue("China T1 keeps wrapped 200/300m boards across start/finish line (got ${chinaT1Boards.map { it.distMeters }})", chinaT1Boards.size >= 2)
+    }
+
+    @Test
+    fun raceGridPlacesAllTwentyOneRivalsInStaggeredFormationAndDrivesFullRace() {
+        val circuit = GameData.circuitById["italy"]!!
+        val track = TrackCache.get(circuit)
+        val g = track.geom
+        val state = com.justan.f1manager.data.CareerState("mclaren", "piastri").also { it.initStandings() }
+        val qualiOpp = CareerSim.buildQualiOpponents(circuit, 0, state)
+        val cls = CareerSim.qualiClassification(qualiOpp, circuit.targetPoleSec + 0.35)
+        val grid = cls.map { it.driverId }
+        val pGrid = grid.indexOf(GameData.PLAYER_ID) + 1
+        val raceOpp = CareerSim.buildRaceOpponents(circuit, 0, state)
+        val refStand = ReferenceDriver.standingCumTimes(track, CarPerf.BASE)
+        val refFly = ReferenceDriver.flyingCumTimes(track, CarPerf.BASE)
+
+        // At t = 0 (3-2-1 countdown), all 21 rivals stand in distinct staggered 2x11 grid slots
+        val gridPoses = CareerSim.computeRivalPoses(
+            geom = g, refStand = refStand, refFly = refFly,
+            opponents = raceOpp, grid = grid, playerTeamId = "mclaren",
+            playerGridPos = pGrid, raceElapsed = 0.0,
+            playerS = 0.0, playerCenterLat = CareerSim.gridSlotCenterLat(pGrid)
+        )
+        assertEquals("all 21 rival cars present on race grid", 21, gridPoses.size)
+        assertEquals("every rival has a unique grid slot", 21, gridPoses.map { it.gridPos }.toSet().size)
+        assertFalse("player's grid slot is reserved for player", gridPoses.any { it.gridPos == pGrid })
+        val aheadOnGrid = gridPoses.count { it.totalDist > 0.0 }
+        assertEquals("cars ahead on grid match playerGridPos - 1", pGrid - 1, aheadOnGrid)
+        for (rp in gridPoses) {
+            val expectedLat = if (rp.gridPos % 2 == 1) -2.7 else 2.7
+            assertEquals("staggered left/right FIA grid column", expectedLat, rp.centerLat, 1e-6)
+        }
+
+        // Mid-race (t = 135 s, Lap 2): active rivals advance smoothly along the circuit and step aside when side-by-side
+        val midPoses = CareerSim.computeRivalPoses(
+            geom = g, refStand = refStand, refFly = refFly,
+            opponents = raceOpp, grid = grid, playerTeamId = "mclaren",
+            playerGridPos = pGrid, raceElapsed = 135.0,
+            playerS = 1200.0, playerCenterLat = g.lineOffAt(1200.0)
+        )
+        assertTrue("active rivals have completed Lap 1 by 135 s at Monza", midPoses.count { !it.retired && it.totalDist > g.totalLen * 1.4 } >= 18)
+
+        // Force a side-by-side encounter with the lead rival: rival must leave >= 2.0 m lateral clearance
+        val leader = midPoses.first { !it.retired }
+        val passPoses = CareerSim.computeRivalPoses(
+            geom = g, refStand = refStand, refFly = refFly,
+            opponents = raceOpp, grid = grid, playerTeamId = "mclaren",
+            playerGridPos = pGrid, raceElapsed = 135.0,
+            playerS = leader.s, playerCenterLat = g.lineOffAt(leader.s)
+        )
+        val leaderDuringPass = passPoses.first { it.driverId == leader.driverId }
+        assertTrue(
+            "rival pulls into parallel lane during wheel-to-wheel overtake (lat diff=${abs(leaderDuringPass.centerLat - g.lineOffAt(leader.s))})",
+            abs(leaderDuringPass.centerLat - g.lineOffAt(leader.s)) >= 1.8
+        )
+    }
 }

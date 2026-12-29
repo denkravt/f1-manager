@@ -5,8 +5,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import com.justan.f1manager.data.GameData
+import com.justan.f1manager.sim.CareerSim
+import com.justan.f1manager.sim.ReferenceDriver
+import com.justan.f1manager.sim.TrackCache
 import com.justan.f1manager.ui.CalendarScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.justan.f1manager.ui.F1ManagerTheme
 import com.justan.f1manager.ui.GameController
 import com.justan.f1manager.ui.LiveRoundScreen
@@ -36,7 +43,37 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun App(c: GameController) {
-    when (val s = c.screen) {
+    val s = c.screen
+    // Pre-warm the active round's circuit calibration & reference pace off the UI thread while
+    // browsing the hub so tapping Start Practice / Qualifying / Race opens gameplay immediately.
+    val career = c.career
+    val warmRound = when (s) {
+        is Screen.LiveRound -> s.roundIdx
+        Screen.Main -> career?.round ?: -1
+        else -> -1
+    }
+    val warmKey = "$warmRound|${s is Screen.LiveRound}|${c.liveTeamId}|${career?.teamId}|${career?.upgrades?.size ?: 0}|${career?.fatigue ?: 0}"
+    LaunchedEffect(warmKey) {
+        if (warmRound in GameData.rounds.indices) {
+            val circuit = GameData.rounds[warmRound].circuit
+            val isLive = s is Screen.LiveRound
+            val liveTeam = c.liveTeamId
+            withContext(Dispatchers.Default) {
+                if (isLive) {
+                    val team = GameData.teamById[liveTeam] ?: GameData.teams[0]
+                    val track = TrackCache.get(circuit)
+                    val target = CareerSim.refLap(circuit) + team.paceDelta
+                    val perf = CareerSim.playerPerfFor(circuit, target, emptyList())
+                    ReferenceDriver.standingCumTimes(track, perf)
+                    TrackCache.standingLoss(circuit)
+                } else {
+                    CareerSim.prewarmRound(circuit, warmRound, career)
+                }
+            }
+        }
+    }
+
+    when (s) {
         Screen.Title -> TitleScreen(c)
         Screen.TeamSelect -> TeamSelectScreen(c)
         Screen.Main -> MainScreen(c)

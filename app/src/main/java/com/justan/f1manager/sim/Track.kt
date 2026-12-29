@@ -21,6 +21,14 @@ data class TrackCorner(
     val lenIdx: Int
 )
 
+/** Trackside 300 / 200 / 100 m distance marker anchored to a braking corner's apex. */
+data class BrakingBoardSpec(
+    val cornerNum: Int,
+    val distMeters: Int,
+    val s: Double,
+    val apexS: Double
+)
+
 /**
  * Sampled centerline + racing line of a circuit. Pure Kotlin (no Android deps) so the
  * physics and calibration can be unit tested on the JVM.
@@ -161,28 +169,33 @@ class TrackGeometry(val def: Circuit) {
     }
 
     private fun buildCorners(): List<TrackCorner> {
-        val active = BooleanArray(n) { abs(curv[it]) > 0.0050 }
-        val gap = 10
+        val dirArr = IntArray(n) {
+            val c = curv[it]
+            if (abs(c) > 0.0050) sign(c).toInt() else 0
+        }
+        val gap = 8
         val raw = ArrayList<IntArray>()
         var k = 0
         while (k < n) {
-            if (!active[k]) { k++; continue }
+            val d0 = dirArr[k]
+            if (d0 == 0) { k++; continue }
             var end = k
-            var j = k
+            var j = k + 1
             while (j < n) {
-                if (active[j]) { end = j; j++; continue }
+                if (dirArr[j] == d0) { end = j; j++; continue }
+                if (dirArr[j] != 0) break // opposite-direction chicane turn: split cleanly
                 var look = j
-                while (look < n && look - j <= gap && !active[look]) look++
-                if (look < n && look - j <= gap && active[look]) { j = look; continue }
+                while (look < n && look - j <= gap && dirArr[look] == 0) look++
+                if (look < n && look - j <= gap && dirArr[look] == d0) { j = look; continue }
                 break
             }
-            raw.add(intArrayOf(k, end))
+            raw.add(intArrayOf(k, end, d0))
             k = end + 1
         }
         if (raw.size >= 2) {
             val first = raw.first()
             val last = raw.last()
-            if (last[1] >= n - 1 - gap && first[0] <= gap) {
+            if (first[2] == last[2] && last[1] >= n - 1 - gap && first[0] <= gap) {
                 first[0] = first[0] - n
                 raw.removeAt(raw.size - 1)
             }
@@ -195,17 +208,32 @@ class TrackGeometry(val def: Circuit) {
             if (len < 4) continue
             var sum = 0.0
             var peakK = -1.0
-            var apexIdx = startIdx + len / 2
+            var peakT = len / 2
             for (t in 0 until len) {
                 val idx = ((startIdx + t) % n + n) % n
                 if (t % 2 == 0) sum += curv[idx]
-                if (abs(curv[idx]) > peakK) { peakK = abs(curv[idx]); apexIdx = idx }
+                val ak = abs(curv[idx])
+                if (ak > peakK) { peakK = ak; peakT = t }
             }
-            if (abs(sum) < 0.004) continue
+            val totalAngleRad = abs(sum) * 2.0 * ds
+            if (totalAngleRad < 0.16 && peakK < 0.0085) continue
+            // Anchor apexS to the first prominent curvature peak (>= 78% of max curvature) so long
+            // multi-apex / 180-deg sweepers anchor braking boards to turn-in/first apex rather than exit
+            var apexT = peakT
+            for (t in 0 until peakT) {
+                val idx = ((startIdx + t) % n + n) % n
+                val nextIdx = ((startIdx + t + 1) % n + n) % n
+                val ak = abs(curv[idx])
+                if (ak >= 0.78 * peakK && ak >= abs(curv[nextIdx])) {
+                    apexT = t
+                    break
+                }
+            }
+            val apexIdx = ((startIdx + apexT) % n + n) % n
             val entryS = (((startIdx % n) + n) % n) * ds
             val exitS = entryS + (len - 1) * ds
             val apexS = apexIdx * ds
-            out.add(TrackCorner(0, entryS, apexS, exitS, sign(sum).toInt(), startIdx, len))
+            out.add(TrackCorner(0, entryS, apexS, exitS, r[2], startIdx, len))
         }
         out.sortBy { it.entryS }
         return out.mapIndexed { i, c -> c.copy(num = i + 1) }
@@ -334,7 +362,7 @@ class TrackGeometry(val def: Circuit) {
     fun carPoint(s: Double, lat: Double): Pair<Double, Double> = centerPoint(s, lineOffAt(s) + lat)
 }
 
-class Track(val geom: TrackGeometry, val gripScale: Double) {
+class Track(val geom: TrackGeometry, val gripScale: Double, val refLapSec: Double = -1.0) {
     val def: Circuit get() = geom.def
 }
 
@@ -355,10 +383,33 @@ object TrackCache {
     /** Find the circuit grip multiplier so a flying reference lap equals the circuit's target pole time. */
     private fun calibrate(circuit: Circuit): Track {
         val geom = TrackGeometry(circuit)
-        var lo = 0.12
-        var hi = 4.50
-        repeat(24) {
-            val mid = (lo + hi) / 2
+        // 1. Sub-millisecond analytical speed-profile seed narrows gripScale bracket by ~10x
+        var alo = 0.12
+        var ahi = 4.50
+        repeat(18) {
+            val amid = 0.5 * (alo + ahi)
+            val tEst = ReferenceDriver.flyingProfileTime(Track(geom, amid), CarPerf.BASE)
+            if (tEst > circuit.targetPoleSec) alo = amid else ahi = amid
+        }
+        val gSeed = 0.5 * (alo + ahi)
+
+        // 2. Tight full-physics bracket + 9 bisections (hits targetPoleSec to <0.02 s in half the steps)
+        var lo = (gSeed * 0.88).coerceAtLeast(0.12)
+        var hi = (gSeed * 1.32).coerceAtMost(4.50)
+        var lapHi = ReferenceDriver.flyingLapTime(Track(geom, hi), CarPerf.BASE)
+        var expand = 0
+        while ((lapHi < 0 || lapHi > circuit.targetPoleSec) && hi < 4.49 && expand < 4) {
+            lo = hi
+            hi = (hi * 1.45).coerceAtMost(4.50)
+            lapHi = ReferenceDriver.flyingLapTime(Track(geom, hi), CarPerf.BASE)
+            expand++
+        }
+        val lapLo = ReferenceDriver.flyingLapTime(Track(geom, lo), CarPerf.BASE)
+        if (lapLo > 0 && lapLo < circuit.targetPoleSec) {
+            lo = 0.12
+        }
+        repeat(9) {
+            val mid = 0.5 * (lo + hi)
             val t = Track(geom, mid)
             val lap = ReferenceDriver.flyingLapTime(t, CarPerf.BASE)
             if (lap < 0 || lap > circuit.targetPoleSec) {
@@ -367,11 +418,18 @@ object TrackCache {
                 hi = mid
             }
         }
-        return Track(geom, (lo + hi) / 2)
+        val finalGrip = 0.5 * (lo + hi)
+        val finalLap = ReferenceDriver.flyingLapTime(Track(geom, finalGrip), CarPerf.BASE)
+        return Track(geom, finalGrip, finalLap)
     }
 
     /** For tests: clear cached tracks. */
-    fun clear() { cache.clear() }
+    @Synchronized
+    fun clear() {
+        cache.clear()
+        lossCache.clear()
+        ReferenceDriver.clearCaches()
+    }
 }
 
 /** Optimal reference driver: follows the speed profile computed from grip and braking limits. */
@@ -479,6 +537,24 @@ object ReferenceDriver {
         return times.firstOrNull() ?: -1.0
     }
 
+    private val solvedPerfCache = HashMap<String, CarPerf>()
+    private val standingCumCache = HashMap<String, DoubleArray>()
+
+    @Synchronized
+    fun clearCaches() {
+        solvedPerfCache.clear()
+        standingCumCache.clear()
+    }
+
+    /** Fast analytical lap-time estimate directly from the speed profile (~0.02 ms, no CarSim stepping). */
+    fun flyingProfileTime(track: Track, perf: CarPerf): Double {
+        val g = track.geom
+        val profile = speedProfile(track, perf)
+        var sum = 0.0
+        for (i in 0 until g.n) sum += g.ds / max(profile[i], 4.0)
+        return sum
+    }
+
     /** Speed of the reference driver on the start/finish line: the flying hot-lap start speed. */
     fun flyingStartSpeed(track: Track, perf: CarPerf): Double = speedProfile(track, perf)[0]
 
@@ -486,6 +562,7 @@ object ReferenceDriver {
     fun flyingLapTime(track: Track, perf: CarPerf, maxTime: Double = 500.0): Double {
         val profile = speedProfile(track, perf)
         val sim = CarSim(track, perf)
+        sim.telemetryEnabled = false
         sim.v = profile[0]
         val dt = 0.02
         var t = 0.0
@@ -502,6 +579,7 @@ object ReferenceDriver {
     /** Timed laps from a standing start: returns up to [laps] lap times (flying after the first). */
     fun lapTimes(track: Track, perf: CarPerf, laps: Int = 2, maxTime: Double = 800.0): List<Double> {
         val sim = CarSim(track, perf)
+        sim.telemetryEnabled = false
         val profile = speedProfile(track, perf)
         val dt = 0.02
         var t = 0.0
@@ -538,12 +616,17 @@ object ReferenceDriver {
 
     /** Cumulative time by sample index for a standing-start lap driven by the reference driver (size n+1). */
     fun standingCumTimes(track: Track, perf: CarPerf, maxTime: Double = 600.0): DoubleArray {
+        val key = "${track.def.id}|${"%.4f".format(track.gripScale)}|${"%.4f".format(perf.topSpeed)}|${"%.4f".format(perf.accel)}|${"%.4f".format(perf.brake)}|${"%.4f".format(perf.grip)}"
+        synchronized(this) {
+            standingCumCache[key]?.let { return it }
+        }
         val g = track.geom
         val n = g.n
         val out = DoubleArray(n + 1)
         val profile = speedProfile(track, perf)
         val sim = CarSim(track, perf)
-        val dt = 0.01
+        sim.telemetryEnabled = false
+        val dt = 0.02
         var t = 0.0
         var idx = 1
         var ok = false
@@ -569,6 +652,9 @@ object ReferenceDriver {
             val loss = standingLoss(track)
             for (i in 0..n) out[i] = fly[i] + loss * i / n
         }
+        synchronized(this) {
+            standingCumCache[key] = out
+        }
         return out
     }
 
@@ -580,13 +666,109 @@ object ReferenceDriver {
 
     /** Binary search a uniform car scale so the reference driver's flying lap hits targetLap. */
     fun solveCarForLap(track: Track, basePerf: CarPerf, targetLap: Double): CarPerf {
-        var lo = 0.70
-        var hi = 1.30
-        repeat(15) {
-            val mid = (lo + hi) / 2
+        val key = "${track.def.id}|${"%.4f".format(track.gripScale)}|${"%.4f".format(basePerf.topSpeed)}|${"%.4f".format(basePerf.accel)}|${"%.4f".format(basePerf.brake)}|${"%.4f".format(basePerf.grip)}|${"%.4f".format(targetLap)}"
+        synchronized(this) {
+            solvedPerfCache[key]?.let { return it }
+        }
+        val baseProf = flyingProfileTime(track, CarPerf.BASE)
+        val ratio = if (track.refLapSec > 0.0 && baseProf > 1.0) track.refLapSec / baseProf else 1.04
+        var alo = 0.70
+        var ahi = 1.30
+        repeat(16) {
+            val amid = 0.5 * (alo + ahi)
+            val est = flyingProfileTime(track, basePerf.scaled(amid)) * ratio
+            if (est > targetLap) alo = amid else ahi = amid
+        }
+        val fSeed = 0.5 * (alo + ahi)
+
+        var lo = (fSeed - 0.045).coerceAtLeast(0.70)
+        var hi = (fSeed + 0.045).coerceAtMost(1.30)
+        val lapHi = flyingLapTime(track, basePerf.scaled(hi))
+        if (lapHi < 0 || lapHi > targetLap) hi = 1.30
+        val lapLo = flyingLapTime(track, basePerf.scaled(lo))
+        if (lapLo > 0 && lapLo < targetLap) lo = 0.70
+
+        repeat(6) {
+            val mid = 0.5 * (lo + hi)
             val lap = flyingLapTime(track, basePerf.scaled(mid))
             if (lap < 0 || lap > targetLap) lo = mid else hi = mid
         }
-        return basePerf.scaled((lo + hi) / 2)
+        val solved = basePerf.scaled(0.5 * (lo + hi))
+        synchronized(this) {
+            solvedPerfCache[key] = solved
+        }
+        return solved
+    }
+
+    /**
+     * Subset of [TrackGeometry.corners] that actually require braking / speed reduction (filters out
+     * flat-out kinks so they never get misleading 300/200/100 braking boards or hide real braking zones).
+     */
+    fun brakingCorners(track: Track, perf: CarPerf = CarPerf.BASE): List<TrackCorner> {
+        val g = track.geom
+        val corners = g.corners
+        if (corners.isEmpty()) return emptyList()
+        val prof = speedProfile(track, perf)
+        val totalLen = g.totalLen
+        val out = ArrayList<TrackCorner>()
+        for (idx in corners.indices) {
+            val c = corners[idx]
+            val prev = corners[(idx - 1 + corners.size) % corners.size]
+            val gapFromPrevApex = if (corners.size > 1) {
+                ((c.apexS - prev.apexS) % totalLen + totalLen) % totalLen
+            } else totalLen
+            val lookback = min(220.0, (gapFromPrevApex - 12.0).coerceAtLeast(30.0))
+
+            var vApproach = 0.0
+            var d = 0.0
+            while (d <= lookback) {
+                val vHere = g.interp(prof, c.apexS - d)
+                if (vHere > vApproach) vApproach = vHere
+                d += g.ds
+            }
+            var vMin = Double.MAX_VALUE
+            for (t in 0 until c.lenIdx) {
+                val sampleIdx = ((c.startIdx + t) % g.n + g.n) % g.n
+                if (prof[sampleIdx] < vMin) vMin = prof[sampleIdx]
+            }
+            vMin = min(vMin, g.interp(prof, c.apexS))
+            // Require >= 5.5 m/s (~20 kph) speed drop so flat-out kinks never show braking boards
+            if (vApproach - vMin >= 5.5) {
+                out.add(c)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Consistent 300 / 200 / 100 m distance boards measured strictly from each braking corner's
+     * [TrackCorner.apexS], wrapping cleanly across s = 0 for Turn 1 and never placing a board
+     * inside or behind the previous braking corner.
+     */
+    fun buildBrakingBoards(track: Track, perf: CarPerf = CarPerf.BASE): List<BrakingBoardSpec> {
+        val g = track.geom
+        val totalLen = g.totalLen
+        val bCorners = brakingCorners(track, perf)
+        if (bCorners.isEmpty()) return emptyList()
+        val out = ArrayList<BrakingBoardSpec>()
+        for (i in bCorners.indices) {
+            val c = bCorners[i]
+            val prev = bCorners[(i - 1 + bCorners.size) % bCorners.size]
+            val apexGap = if (bCorners.size > 1) {
+                ((c.apexS - prev.apexS) % totalLen + totalLen) % totalLen
+            } else totalLen
+            val prevExitWrap = ((prev.exitS % totalLen) + totalLen) % totalLen
+            val exitGap = if (bCorners.size > 1) {
+                ((c.apexS - prevExitWrap) % totalLen + totalLen) % totalLen
+            } else totalLen
+            val maxBoardDist = min(apexGap - 32.0, exitGap + 16.0)
+            for (dist in intArrayOf(300, 200, 100)) {
+                if (dist <= maxBoardDist) {
+                    val sBoard = ((c.apexS - dist) % totalLen + totalLen) % totalLen
+                    out.add(BrakingBoardSpec(cornerNum = c.num, distMeters = dist, s = sBoard, apexS = c.apexS))
+                }
+            }
+        }
+        return out
     }
 }

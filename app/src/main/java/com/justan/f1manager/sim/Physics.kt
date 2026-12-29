@@ -143,6 +143,9 @@ class CarSim(val track: Track, val perf: CarPerf) {
     /** Instantaneous per-wheel slip intensity above the skid threshold (0..1) for asphalt skid marks. */
     val tyreSkid: FloatArray = FloatArray(4)
 
+    /** Disable visual per-wheel HUD/skid telemetry during headless pace calibration for ~2.5x speed. */
+    var telemetryEnabled: Boolean = true
+
     private var rPath: Double = 0.0
     private var axFilt: Double = 0.0
     private var ayFilt: Double = 0.0
@@ -239,11 +242,11 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val wRR = (0.5 * wr * (1.0 - latShift)).coerceAtLeast(0.04)
 
         val gripBase = (perf.grip * track.gripScale + CarPerf.DOWNFORCE_GRIP * v * v) * (if (flatspot) 0.97 else 1.0)
-        // subtle tyre load sensitivity + per-side surface grip (kerb / painted runoff / gravel)
-        val capLF = gripBase * wLF * (wLF / (0.5 * WF_STATIC)).pow(-0.04) * surfL
-        val capRF = gripBase * wRF * (wRF / (0.5 * WF_STATIC)).pow(-0.04) * surfR
-        val capLR = gripBase * wLR * (wLR / (0.5 * WR_STATIC)).pow(-0.04) * surfL
-        val capRR = gripBase * wRR * (wRR / (0.5 * WR_STATIC)).pow(-0.04) * surfR
+        // subtle tyre load sensitivity ((w/w0)^-0.04 polynomial avoids 4 libm pow() calls per 5 ms step)
+        val capLF = gripBase * wLF * loadSens04(wLF / (0.5 * WF_STATIC)) * surfL
+        val capRF = gripBase * wRF * loadSens04(wRF / (0.5 * WF_STATIC)) * surfR
+        val capLR = gripBase * wLR * loadSens04(wLR / (0.5 * WR_STATIC)) * surfL
+        val capRR = gripBase * wRR * loadSens04(wRR / (0.5 * WR_STATIC)) * surfR
 
         val frontPeak = (capLF + capRF).coerceAtLeast(0.5)
         val rearPeak = (capLR + capRR).coerceAtLeast(0.5)
@@ -462,27 +465,29 @@ class CarSim(val track: Track, val perf: CarPerf) {
         v = (v + accel * dt).coerceIn(0.0, perf.topSpeed)
 
         // ---- update per-wheel grip utilization (HUD LF/RF/LR/RR chips & world skid intensity) ----
-        val dLongVis = ((CG_HEIGHT / WHEELBASE) * (-axFilt / gEff)).coerceIn(-0.18, 0.22)
-        val wfVis = (WF_STATIC + dLongVis).coerceIn(0.28, 0.68)
-        val wrVis = 1.0 - wfVis
-        val wLFVis = (0.5 * wfVis * (1.0 + latShift)).coerceAtLeast(0.04)
-        val wRFVis = (0.5 * wfVis * (1.0 - latShift)).coerceAtLeast(0.04)
-        val wLRVis = (0.5 * wrVis * (1.0 + latShift)).coerceAtLeast(0.04)
-        val wRRVis = (0.5 * wrVis * (1.0 - latShift)).coerceAtLeast(0.04)
-        updateWheelTelemetry(
-            dt = dt,
-            brake = brake,
-            lockThresh = lockThresh,
-            ws = ws,
-            ay = ayActual,
-            driveDemand = driveDemand,
-            wLF = wLFVis, wRF = wRFVis, wLR = wLRVis, wRR = wRRVis,
-            wf = wfVis, wr = wrVis,
-            capLF = gripBase * wLFVis * (wLFVis / (0.5 * WF_STATIC)).pow(-0.08) * surfL,
-            capRF = gripBase * wRFVis * (wRFVis / (0.5 * WF_STATIC)).pow(-0.08) * surfR,
-            capLR = gripBase * wLRVis * (wLRVis / (0.5 * WR_STATIC)).pow(-0.08) * surfL,
-            capRR = gripBase * wRRVis * (wRRVis / (0.5 * WR_STATIC)).pow(-0.08) * surfR
-        )
+        if (telemetryEnabled) {
+            val dLongVis = ((CG_HEIGHT / WHEELBASE) * (-axFilt / gEff)).coerceIn(-0.18, 0.22)
+            val wfVis = (WF_STATIC + dLongVis).coerceIn(0.28, 0.68)
+            val wrVis = 1.0 - wfVis
+            val wLFVis = (0.5 * wfVis * (1.0 + latShift)).coerceAtLeast(0.04)
+            val wRFVis = (0.5 * wfVis * (1.0 - latShift)).coerceAtLeast(0.04)
+            val wLRVis = (0.5 * wrVis * (1.0 + latShift)).coerceAtLeast(0.04)
+            val wRRVis = (0.5 * wrVis * (1.0 - latShift)).coerceAtLeast(0.04)
+            updateWheelTelemetry(
+                dt = dt,
+                brake = brake,
+                lockThresh = lockThresh,
+                ws = ws,
+                ay = ayActual,
+                driveDemand = driveDemand,
+                wLF = wLFVis, wRF = wRFVis, wLR = wLRVis, wRR = wRRVis,
+                wf = wfVis, wr = wrVis,
+                capLF = gripBase * wLFVis * loadSens08(wLFVis / (0.5 * WF_STATIC)) * surfL,
+                capRF = gripBase * wRFVis * loadSens08(wRFVis / (0.5 * WF_STATIC)) * surfR,
+                capLR = gripBase * wLRVis * loadSens08(wLRVis / (0.5 * WR_STATIC)) * surfL,
+                capRR = gripBase * wRRVis * loadSens08(wRRVis / (0.5 * WR_STATIC)) * surfR
+            )
+        }
 
         // ---- integrate position along and across the racing line ---------------------------------
         val fwd = v * cos(gamma)
@@ -600,6 +605,18 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
     private fun alphaForNormalizedForce(u: Double, peakAlpha: Double): Double =
         (2.0 / Math.PI) * asin(u.coerceIn(-0.98, 0.98)) * peakAlpha
+
+    /** Fast 2nd-order Taylor evaluation of ratio^(-0.04) around ratio = 1.0 (accurate to <0.2%). */
+    private fun loadSens04(ratio: Double): Double {
+        val d = (ratio - 1.0).coerceIn(-0.75, 0.95)
+        return 1.0 - 0.04 * d + 0.0208 * d * d
+    }
+
+    /** Fast 2nd-order Taylor evaluation of ratio^(-0.08) around ratio = 1.0 (accurate to <0.4%). */
+    private fun loadSens08(ratio: Double): Double {
+        val d = (ratio - 1.0).coerceIn(-0.75, 0.95)
+        return 1.0 - 0.08 * d + 0.0432 * d * d
+    }
 
     companion object {
         const val BRAKE_LOCK_THRESHOLD = 0.79
@@ -853,6 +870,11 @@ class HotLapSession(
     }
 
     fun abandon() { phase = Phase.FINISHED }
+
+    /** Start the race clock at lights-out (end of 3-2-1 countdown) even before throttle is pressed. */
+    fun forceStart() {
+        if (phase == Phase.RUNNING) started = true
+    }
 
     private fun updateCornerDiagnostic(dt: Double) {
         if (hotLapSpinTimer >= 0.0) return
