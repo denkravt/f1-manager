@@ -409,15 +409,23 @@ class HotLapSession(
         val cap = ReferenceDriver.handoverSpeed(track, perf)
         approachProfile = prof
         approachCap = cap
-        // start a fixed distance behind the line (~2.6 s at the handover speed) so the approach
-        // time stays short and predictable whatever the track's acceleration zone looks like
-        val dist = cap * 2.6
-        val steps = ceil(dist / g.ds).toInt().coerceIn(6, n / 2)
+        // walk back along the profile for ~2.6 s (never slower than ~55% of the handover speed so
+        // a slow final corner doesn't stretch the countdown out), giving a short predictable run-up
+        var acc = 0.0
+        var steps = 0
+        var idx = n - 1
+        val floor = cap * 0.55
+        while (acc < 2.6 && steps < n / 3) {
+            val vv = min(prof[idx], cap).coerceAtLeast(floor).coerceAtLeast(10.0)
+            acc += g.ds / vv
+            steps++
+            idx = (idx - 1 + n) % n
+        }
         val startS = ((n - steps) % n) * g.ds
         sim.reset()
         sim.s = startS
-        sim.v = min(prof[g.idxAt(startS)], cap).coerceAtLeast(20.0).coerceAtMost(cap)
-        approachDuration = dist / max(cap * 0.7, 15.0)
+        sim.v = min(prof[g.idxAt(startS)], cap).coerceAtLeast(floor).coerceAtMost(cap)
+        approachDuration = acc
         approachElapsed = 0.0
         approachTimeLeft = approachDuration
         approaching = true
@@ -469,7 +477,7 @@ class HotLapSession(
         if (approaching) {
             // auto-driver brings the car up to the line; player input is ignored until handover
             val prof = approachProfile ?: return
-            val target = min(track.geom.interp(prof, sim.s), approachCap)
+            val target = min(max(track.geom.interp(prof, sim.s), approachCap * 0.55), approachCap)
             // auto-driver holds the run-up profile (full-ish throttle under the wheelspin threshold)
             val auto = if (sim.v < target - 0.10) {
                 ((target - sim.v) * 1.4 + 0.5).coerceIn(0.0, 1.0).coerceAtMost(0.81)
