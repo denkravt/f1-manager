@@ -63,9 +63,14 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.19.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.20.0-debug.apk`.
 
 ## Changelog
+
+- **1.20.0** — Real-F1 slipstream following & max 2-wide overtaking, physical car-to-car collisions/crashes, and realistic corner-slide speed loss:
+  - **Single-file trains & max 2-wide overtaking (no stacked or 4-wide cars)**: rival cars now step in front-to-back race order with smooth Intelligent Driver Model (IDM) longitudinal spacing (`~2+ m` nose-to-diffuser gap) and lane-occupancy checks (`hasTwoWideAhead` + `isPassingLaneClear`, `2.65 m` parallel passing offset); cars queue realistically in slipstream trains behind 2-wide battles rather than pulling 3- or 4-wide into corners, player race auto-steer pulls cleanly out of the tow (`<15.5 m`) into open passing lanes, and floating driver code pills stack without overlapping.
+  - **Physical car-to-car contact & crashes**: enforced the real `4.75 m × 1.90 m` F1 chassis envelope across all 22 cars — light wheel-to-wheel rubs and nose-to-diffuser taps transfer momentum, separate cars physically, scrub speed, and trigger tactile rumble + `CONTACT` alerts, while high-closing-speed rear-ends, divebombs, and heavy impacts cause terminal suspension/wing-breaking race crashes (`Collided with ...` DNF, FIA cost-cap repair bill, and rival crash retirements).
+  - **Corner sliding & drifting bleeds speed**: added Venturi ground-effect floor downforce stall at large drift angles (`up to -24%` aero grip), lateral friction-circle traction loss (`up to -78%` forward engine drive while sliding sideways or plowing wide), and Newtonian induced lateral-force + crossflow tyre scrub drag so drifting through corners genuinely loses speed and is strictly slower than clean grip driving. 46 JVM unit tests pass.
 
 - **1.19.0** — Selectable slider behavior ("Jump back to 0" vs "Stay at set speed / position"):
   - **Persisted slider release mode**: added `ControlsSettingsDialog` (`⚙` button in the top-left gameplay HUD — safely pausing physics & audio while open — plus `⚙ Slider` / `⚙ Controls` buttons on the Title Screen, Career Hub header, and 2026 Live Season screens) letting you choose between **Jump back to 0 (Coast)** (springs back to neutral on finger release) and **Stay at set speed / position (Hold)** (keeps throttle or brake held where you set it until moved again, with a center neutral tick line and tap-center snap to `0%` coast), saved automatically across app restarts. 44 JVM unit tests pass.

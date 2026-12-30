@@ -840,7 +840,7 @@ fun PlayScreen(
                 timeSec += dt.toFloat()
                 val kerbAudio = onKerb(geom, viewS, viewLat)
                 val lockRumble = max(if (sim.locked) 0.75f else 0f, (sim.frontLockFrac.toFloat() * 0.45f + sim.rearLockFrac.toFloat() * 0.40f))
-                val shakeTarget = lockRumble + (if (sim.offTrack) 0.65f else 0f) + (if (kerbAudio) 0.32f else 0f)
+                val shakeTarget = lockRumble + sim.contactRumble + (if (sim.offTrack) 0.65f else 0f) + (if (kerbAudio) 0.32f else 0f)
                 shakeAmp += (shakeTarget - shakeAmp) * (1f - kotlin.math.exp(-dt.toFloat() * 10f))
                 val pitchTarget = (-sim.accelValue.toFloat() * 0.26f).coerceIn(-6f, 10f)
                 gPitchDp += (pitchTarget - gPitchDp) * (1f - kotlin.math.exp(-dt.toFloat() * 7f))
@@ -901,9 +901,19 @@ fun PlayScreen(
                             toast = Toast("LOCK-UP", "Ease off the brake — wheels locked", HudAmber)
                             toastLeft = 1.4f
                         }
+                        EventKind.CONTACT -> {
+                            toast = Toast("CONTACT", ev.message, HudAmber)
+                            toastLeft = 1.6f
+                        }
                         EventKind.CRASH -> {
-                            toast = Toast("CRASH", "Into the wall", HudRed)
-                            toastLeft = 2.0f
+                            if (session.crashed) {
+                                val sub = if (ev.message.startsWith("Collided")) ev.message else "Into the wall"
+                                toast = Toast("CRASH", sub, HudRed)
+                                toastLeft = 2.2f
+                            } else {
+                                toast = Toast("INCIDENT AHEAD", ev.message, HudAmber)
+                                toastLeft = 2.2f
+                            }
                         }
                         EventKind.SPIN -> {
                             if (session.mode == SessionMode.RACE) {
@@ -1114,6 +1124,7 @@ fun PlayScreen(
                 val rivalScreenLen = carLen
                 val rivalScreenW = carW
                 val tagStyle = TextStyle(fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+                val placedPills = ArrayList< androidx.compose.ui.geometry.Rect >(12)
                 for (rp in rivalPoses) {
                     val dx = rp.worldX - rearWorldX
                     val dy = rp.worldY - rearWorldY
@@ -1142,7 +1153,15 @@ fun PlayScreen(
                         val pillW = layout.size.width + padX * 2 + dotW + 3.dp.toPx()
                         val pillH = layout.size.height + padY * 2
                         val px = sx - pillW * 0.5f
-                        val py = sy - rivalScreenLen * 0.58f - pillH - 3.dp.toPx()
+                        var py = sy - rivalScreenLen * 0.58f - pillH - 3.dp.toPx()
+                        var attempts = 0
+                        while (attempts < 3) {
+                            val cand = androidx.compose.ui.geometry.Rect(px - 2f, py - 1f, px + pillW + 2f, py + pillH + 1f)
+                            val hit = placedPills.firstOrNull { it.overlaps(cand) } ?: break
+                            py = hit.top - pillH - 2.dp.toPx()
+                            attempts++
+                        }
+                        placedPills.add(androidx.compose.ui.geometry.Rect(px, py, px + pillW, py + pillH))
                         drawRoundRect(
                             HudBg.copy(alpha = 0.90f),
                             topLeft = Offset(px, py),
@@ -1562,7 +1581,10 @@ fun PlayScreen(
                             Text(
                                 when {
                                     session.crashed && spec.mode == SessionMode.RACE ->
-                                        "Wall contact ends your race. No laps from this session score championship points."
+                                        if (session.voidHeadline?.startsWith("Collided") == true)
+                                            "Heavy car-to-car damage ends your race. No laps from this session score championship points."
+                                        else
+                                            "Wall contact ends your race. No laps from this session score championship points."
                                     spec.mode == SessionMode.QUALIFYING && session.bestLapTime() <= 0 ->
                                         "No valid time. You will start from the back of the grid."
                                     spec.mode == SessionMode.QUALIFYING ->

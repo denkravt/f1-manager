@@ -1272,4 +1272,164 @@ class SimBehaviorTest {
         quali.startNextAttempt() // Attempt 3
         assertEquals("Voided Attempt 2 keeps Attempt 1's completed lap ghost for Attempt 3", qualiLap1Ghost.lapTime, quali.previousLapGhost!!.lapTime, 1e-9)
     }
+
+    @Test
+    fun rivalsFollowSingleFileOrMaxTwoWideWithoutOverlappingAndCarsCanCollide() {
+        val lusail = TrackCache.get(GameData.circuitById["qatar"]!!)
+        val basePole = lusail.def.targetPoleSec
+
+        // 1. Tight 5-car front-pack battle at Lusail (ANT, RUS, PIA, LEC, HAM within 0.12 s/lap pace):
+        //    cars must queue in slipstream trains & battle max 2-wide — NEVER overlapping or going 3/4-wide!
+        val packDrivers = listOf("antonelli", "piastri", "leclerc", "hamilton", "russell")
+        val packAi = packDrivers.mapIndexed { idx, id ->
+            // Slightly faster trailing cars so they actively close in the slipstream and attempt passes!
+            val pace = basePole + 0.35 - idx * 0.06
+            RaceAi(id, List(5) { if (it == 0) pace + 2.8 else pace }, dnf = false)
+        }
+        val grid = packDrivers + listOf(GameData.PLAYER_ID)
+        val packRace = HotLapSession(
+            mode = SessionMode.RACE,
+            track = lusail,
+            perf = CarPerf.BASE,
+            raceOpponents = packAi,
+            gridOrder = grid,
+            playerGridPos = 6,
+            playerTeamId = "williams"
+        )
+        packRace.begin()
+        packRace.forceStart()
+        // Keep player cruising safely 180 m behind so the 5 AI cars battle uninterrupted for 55 seconds (through Lusail T1..T10)
+        packRace.sim.s = lusail.geom.totalLen - 180.0
+        packRace.sim.v = 20.0
+
+        var overlapViolations = 0
+        var maxSimultaneousWide = 1
+        repeat(5500) { step ->
+            // Keep player well clear behind the 5-car AI pack
+            packRace.step(0.15, 0.01)
+            if (step > 250) { // after standing-start rollout
+                val active = packRace.liveRivals.filter { !it.retired }
+                for (a in active.indices) {
+                    var abreastCount = 1
+                    for (b in active.indices) {
+                        if (a == b) continue
+                        val dLong = abs(active[a].totalDist - active[b].totalDist)
+                        val dLat = abs(active[a].centerLat - active[b].centerLat)
+                        if (dLong < 4.30 && dLat < 1.72) {
+                            overlapViolations++
+                        }
+                        if (dLong < 4.20) {
+                            abreastCount++
+                        }
+                    }
+                    if (abreastCount > maxSimultaneousWide) maxSimultaneousWide = abreastCount
+                }
+            }
+        }
+        println("Lusail 5-car pack battle: overlapViolations=$overlapViolations maxWide=$maxSimultaneousWide")
+        assertEquals("cars never sit on top of each other (0 physical overlaps)", 0, overlapViolations)
+        assertTrue("cars never go 3-wide or 4-wide (maxWide=$maxSimultaneousWide)", maxSimultaneousWide <= 2)
+
+        // 2. Car-to-car crash: slamming into a braking rival at high closing speed triggers a real DNF crash & repair bill!
+        val crashSession = HotLapSession(
+            mode = SessionMode.RACE,
+            track = lusail,
+            perf = CarPerf.BASE,
+            raceOpponents = listOf(RaceAi("verstappen", List(5) { basePole + 0.5 }, dnf = false)),
+            gridOrder = listOf("verstappen", GameData.PLAYER_ID),
+            playerGridPos = 2,
+            playerTeamId = "mercedes"
+        )
+        crashSession.begin()
+        crashSession.forceStart()
+        crashSession.elapsed = 12.0
+        val targetRival = crashSession.liveRivals.first()
+        val sImpact = 220.0
+        val lineAtImpact = lusail.geom.lineOffAt(sImpact)
+        targetRival.totalDist = sImpact + 7.0
+        targetRival.s = sImpact + 7.0
+        targetRival.centerLat = lineAtImpact
+        targetRival.v = 34.0 // rival slowed to ~122 kph for corner
+        crashSession.sim.s = sImpact
+        crashSession.sim.lat = 0.0
+        crashSession.sim.v = 68.0 // player torpedoing at ~245 kph without braking!
+
+        repeat(40) {
+            if (crashSession.phase == HotLapSession.Phase.RUNNING) {
+                crashSession.step(1.0, 0.01)
+            }
+        }
+        println("Car-to-car crash: crashed=${crashSession.crashed} phase=${crashSession.phase} headline=${crashSession.voidHeadline} repairM=${"%.2f".format(crashSession.crashDamageCostM)} rivalRetired=${targetRival.retired}")
+        assertTrue("high-speed car-to-car impact crashes the player out", crashSession.crashed)
+        assertEquals(HotLapSession.Phase.FINISHED, crashSession.phase)
+        assertTrue("headline names collided driver (got ${crashSession.voidHeadline})", crashSession.voidHeadline?.startsWith("Collided with VER") == true)
+        assertTrue("charges FIA cost-cap crash repair bill", crashSession.crashDamageCostM > 0.25)
+    }
+
+    @Test
+    fun slidingOrDriftingThroughCornerScrubsSpeedAndIsSlowerThanCleanGrip() {
+        val barca = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val prof = ReferenceDriver.speedProfile(barca, CarPerf.BASE)
+        val g = barca.geom
+        val corner = g.corners.first { c ->
+            val vApex = g.interp(prof, c.apexS)
+            vApex in 30.0..52.0 && (c.exitS - c.entryS) >= 40.0
+        }
+
+        // 1. Sideways oversteer drift on corner exit loses speed & forward drive compared to clean grip!
+        val cleanExit = CarSim(barca, CarPerf.BASE).apply {
+            s = corner.apexS; v = g.interp(prof, corner.apexS); primeForFlyingStart()
+        }
+        val driftExit = CarSim(barca, CarPerf.BASE).apply {
+            s = corner.apexS; v = g.interp(prof, corner.apexS); primeForFlyingStart()
+            yaw = 0.28 * corner.dir // ~16 deg sideways drift into the corner
+        }
+        repeat(45) {
+            cleanExit.step(0.76, 0.01) // clean modulated corner-exit drive
+            driftExit.step(1.00, 0.01) // pinning 100% throttle while drifting sideways!
+        }
+        println("corner exit clean vs drift: cleanV=${"%.1f".format(cleanExit.v * 3.6)}kph driftV=${"%.1f".format(driftExit.v * 3.6)}kph")
+        assertTrue(
+            "drifting through a corner loses speed instead of ending up faster than clean grip (clean=${"%.1f".format(cleanExit.v * 3.6)} vs drift=${"%.1f".format(driftExit.v * 3.6)} kph)",
+            cleanExit.v > driftExit.v + 2.2
+        )
+
+        // 2. Entering a corner +18% too hot and trying to drift/power wide through it bleeds speed
+        //    AND takes strictly longer to reach 90 m past corner exit than braking cleanly!
+        val approachS = ((corner.entryS - 65.0) % g.totalLen + g.totalLen) % g.totalLen
+        val finishTargetDist = ((corner.exitS - approachS + g.totalLen) % g.totalLen) + 90.0
+
+        fun timeThroughCorner(overdriveDrift: Boolean): Pair<Double, Double> {
+            val car = CarSim(barca, CarPerf.BASE).apply {
+                s = approachS; v = g.interp(prof, approachS); primeForFlyingStart()
+            }
+            var dist = 0.0
+            var elapsed = 0.0
+            while (dist < finishTargetDist && elapsed < 12.0 && !car.pendingCrash) {
+                val prevS = car.s
+                val inp = if (!overdriveDrift) {
+                    ReferenceDriver.control(barca, prof, car.s, car.v)
+                } else {
+                    // Brake too little (+16% overspeed) and mash full throttle early to drift wide
+                    val target = g.interp(prof, car.s) * 1.16
+                    if (car.v > target + 1.5) -0.45 else 1.0
+                }
+                car.step(inp, 0.01)
+                var ds = car.s - prevS
+                if (ds < 0) ds += g.totalLen
+                dist += ds
+                elapsed += 0.01
+            }
+            val effectiveTime = if (car.pendingCrash || dist < finishTargetDist) 99.0 else elapsed
+            return effectiveTime to car.v
+        }
+
+        val (cleanTime, cleanEndV) = timeThroughCorner(overdriveDrift = false)
+        val (driftTime, driftEndV) = timeThroughCorner(overdriveDrift = true)
+        println("sector time clean vs drift: clean=${"%.3f".format(cleanTime)}s (${"%.1f".format(cleanEndV * 3.6)}kph) drift=${"%.3f".format(driftTime)}s (${"%.1f".format(driftEndV * 3.6)}kph)")
+        assertTrue(
+            "clean cornering is strictly faster through the corner + exit straight than drifting/overdriving (clean=${"%.3f".format(cleanTime)}s vs drift=${"%.3f".format(driftTime)}s)",
+            cleanTime < driftTime - 0.08
+        )
+    }
 }

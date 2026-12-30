@@ -161,6 +161,12 @@ class CarSim(val track: Track, val perf: CarPerf) {
     /** Aerodynamic wake tow (0..1) from an active car 2..62 m ahead: cuts drag up to 30% & raises top speed. */
     var slipstream: Double = 0.0
 
+    /** Lateral passing offset (m, relative to racing line) commanded by race auto-steer when overtaking a car ahead. */
+    var targetLatOffset: Double = 0.0
+
+    /** Brief tactile rumble intensity (0..1) from wheel-to-wheel car contact. */
+    var contactRumble: Float = 0f
+
     /** Disable visual per-wheel HUD/skid telemetry during headless pace calibration for ~2.5x speed. */
     var telemetryEnabled: Boolean = true
 
@@ -195,7 +201,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         yaw = 0.0; yawVel = 0.0
         accelValue = 0.0; latAccelValue = 0.0
         gear = 1; rpmFrac = 0f
-        slipstream = 0.0
+        slipstream = 0.0; targetLatOffset = 0.0; contactRumble = 0f
         frontSlipRatio = 0.0; frontLockFrac = 0.0; rearLockFrac = 0.0
         tyreGrip.fill(0f); tyreSkid.fill(0f)
         flatspot = false; offTrack = false
@@ -273,7 +279,13 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val wLR = (0.5 * wr * (1.0 + latShift)).coerceAtLeast(0.04)
         val wRR = (0.5 * wr * (1.0 - latShift)).coerceAtLeast(0.04)
 
-        val gripBase = perf.gripAt(v, track.gripScale) * (if (flatspot) 0.97 else 1.0)
+        if (contactRumble > 0f) {
+            contactRumble = (contactRumble - (dt * 2.6).toFloat()).coerceAtLeast(0f)
+        }
+        // Venturi ground-effect floor vortex stalls under large sideways drift angles (> ~5.5 deg),
+        // dropping aero cornering grip up to 24% so drifting never cheats a tighter cornering radius!
+        val floorStall = 1.0 - 0.24 * ((abs(yaw) - 0.095) / 0.22).coerceIn(0.0, 1.0)
+        val gripBase = perf.gripAt(v, track.gripScale) * floorStall * (if (flatspot) 0.97 else 1.0)
         // subtle tyre load sensitivity ((w/w0)^-0.04 polynomial avoids 4 libm pow() calls per 5 ms step)
         val capLF = gripBase * wLF * loadSens04(wLF / (0.5 * WF_STATIC)) * surfL
         val capRF = gripBase * wRF * loadSens04(wRF / (0.5 * WF_STATIC)) * surfR
@@ -399,10 +411,12 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val offUrgency = ((abs(cLat) - (geom.halfWidth - 0.35)) / 1.3).coerceIn(0.0, 1.0)
         val urgency = max(edgeGuard * 0.85, offUrgency)
 
-        val onTrackMerge = (0.072 - 0.00018 * v).coerceIn(0.046, 0.068)
+        val overtaking = abs(targetLatOffset) > 0.22 && urgency < 0.35
+        val baseMerge = (0.072 - 0.00018 * v).coerceIn(0.046, 0.068)
+        val onTrackMerge = if (overtaking) max(baseMerge, 0.115) else baseMerge
         val maxMergeAngle = onTrackMerge + (0.36 - onTrackMerge) * urgency
-        val latGain = 0.56 + 1.00 * urgency
-        val rawGammaDes = -latGain * lat / lookahead
+        val latGain = (if (overtaking) 0.86 else 0.56) + 1.00 * urgency
+        val rawGammaDes = -latGain * (lat - targetLatOffset) / lookahead
         val gammaDes = maxMergeAngle * tanh(rawGammaDes / maxMergeAngle)
         val maxRejoinAy = 10.6 + (0.90 * gripBase * surfAvg - 10.6).coerceAtLeast(0.0) * urgency
         val maxKRejoin = maxRejoinAy / max(v2, 20.0)
@@ -557,13 +571,21 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val understeering = (frontSlipRatio > 1.06 || frontLockFrac > 0.20) && v > 8.0
         sliding = (locked && v > 8.0) || rearLocked || understeering || abs(yaw) > 0.11 || (wheelspin && abs(yaw) > 0.05)
 
-        // ---- longitudinal dynamics (with aerodynamic slipstream tow!) ----------------------------
+        // ---- longitudinal dynamics (with aerodynamic slipstream tow & real corner-slide scrub!) --
+        val absYaw = abs(yaw)
+        val slideYaw = max(abs(yawOver) - 0.024, absYaw - 0.085).coerceAtLeast(0.0)
+        val underScrub = if (!locked && v > 6.0) (frontSlipRatio - 1.03).coerceAtLeast(0.0) else 0.0
+        val trailLockSlide = max(frontLockFrac, rearLockFrac * 0.85)
+        val slideSeverity = max(slideYaw / 0.14, max(underScrub / 0.50, trailLockSlide)).coerceIn(0.0, 1.5)
+
         val tow = slipstream.coerceIn(0.0, 1.0)
         val effTopSpeed = perf.topSpeed * (1.0 + 0.058 * tow)
         var accel = 0.0
         if (throttle > 0.0 && v < effTopSpeed) {
-            // spinning rears convert part of engine power into smoke rather than forward drive
-            val driveEff = (1.0 - 0.34 * ws) * cos(yaw).coerceAtLeast(0.15)
+            // Sliding tyres have their friction circle saturated laterally — mashing throttle while
+            // drifting sideways or plowing wide burns rubber instead of driving the car forward!
+            val slideTractionLoss = 0.78 * slideSeverity.coerceAtMost(1.0)
+            val driveEff = (1.0 - 0.42 * ws) * (1.0 - slideTractionLoss) * cos(yaw).coerceAtLeast(0.12)
             accel += throttle * perf.accelAt(v) * driveEff
         }
         if (brake > 0.0) {
@@ -574,17 +596,25 @@ class CarSim(val track: Track, val perf: CarPerf) {
         accel -= perf.dragAt(v) * (1.0 - 0.30 * tow)
         accel -= (1.0 - throttle) * perf.engineBrakeAt(v)
 
-        // Real cornering / sideways tyre scrub drag + front understeer plowing scrub
-        val absYaw = abs(yaw)
-        if (absYaw > 0.05) {
+        // Newtonian induced lateral-force drag + sliding rubber hysteresis + crossflow aero drag:
+        // drifting or plowing wide through a corner genuinely bleeds speed so clean grip is always faster!
+        if (slideYaw > 0.0) {
+            val latLoad = max(abs(ayActual), 9.0)
+            accel -= latLoad * sin(slideYaw.coerceAtMost(1.25)) * 1.25 + slideYaw * (10.5 + 0.0020 * v * v)
+        } else if (absYaw > 0.055) {
             val scrubG = min(abs(ayActual), gripBase * 0.75) * sin(absYaw.coerceAtMost(1.57))
-            accel -= scrubG * 0.52 + (absYaw - 0.05) * 1.8
+            accel -= scrubG * 0.45 + (absYaw - 0.055) * 1.4
         }
-        if (!locked && frontSlipRatio > 1.02 && v > 6.0) {
-            accel -= (frontSlipRatio - 1.02).coerceAtMost(1.25) * 2.2
+        if (underScrub > 0.0) {
+            val uClamped = underScrub.coerceAtMost(1.45)
+            val latLoad = max(abs(ayActual), 10.0)
+            accel -= uClamped * (4.8 + 0.24 * latLoad)
+        }
+        if (trailLockSlide > 0.10 && !locked && v > 8.0) {
+            accel -= (trailLockSlide - 0.10) * 3.0
         }
         if (locked) accel -= 1.2
-        if (spinning && v > 6.0) accel -= 3.2
+        if (spinning && v > 6.0) accel -= 3.6
 
         // Progressive off-track drag: painted verge / tarmac runoff slows gently (like T10 in
         // LapRatSample), ramping up deeper into the gravel toward the barrier
@@ -819,7 +849,7 @@ data class LapRecord(
 
 data class SessionEvent(val kind: EventKind, val message: String)
 
-enum class EventKind { LOCKUP, OFF_TRACK, PENALTY, LAP, CRASH, SPIN, FINISH }
+enum class EventKind { LOCKUP, OFF_TRACK, PENALTY, LAP, CONTACT, CRASH, SPIN, FINISH }
 
 /** Recorded trajectory of a completed player lap for 120 Hz ghost-car replay & live delta comparison. */
 class GhostLap(
@@ -994,16 +1024,22 @@ class HotLapSession(
         var heading: Double = 0.0
         var prevHeading: Double = 0.0
         var steer: Double = 0.0
+        var lastAcc: Double = 0.0
         var slipstream: Double = 0.0
         var passSide: Int = 0
         var lapsCompleted: Int = 0
         var lastCrossTime: Double = 0.0
         val recordedLaps: MutableList<Double> = ArrayList(6)
         var retired: Boolean = false
+        var crashedOut: Boolean = false
         var finished: Boolean = false
     }
 
     val liveRivals: MutableList<LiveRivalCar> = mutableListOf()
+    private val rivalOrder = IntArray(32)
+    private var playerPassSide: Int = 0
+    private var playerContactCooldown: Double = 0.0
+    private var rivalCrashToastCooldown: Double = 0.0
 
     val isQualifying: Boolean get() = mode == SessionMode.QUALIFYING
     val progress: Double get() = when (mode) {
@@ -1078,6 +1114,9 @@ class HotLapSession(
         totalCrashes = 0
         crashDamageCostM = 0.0
         previousLapGhost = null
+        playerPassSide = 0
+        playerContactCooldown = 0.0
+        rivalCrashToastCooldown = 0.0
         resetLapGhostRecorder(seedStartSample = false)
         when (mode) {
             SessionMode.QUALIFYING -> beginAttempt()
@@ -1291,6 +1330,7 @@ class HotLapSession(
         val pDist = laps.size * totalLen + sim.s
         val pLat = sim.centerLateral()
         val pV = sim.v
+        val pAcc = sim.accelValue
         val pActive = !crashed && phase == Phase.RUNNING
 
         // 1. Player drafting behind any active rival car ahead
@@ -1323,18 +1363,189 @@ class HotLapSession(
         }
     }
 
+    /** Check whether a 2-wide battle already blocks the road within [2..20 m] ahead of [myDist]. */
+    private fun hasTwoWideAhead(
+        myDist: Double,
+        excludeRivalIdx: Int,
+        includePlayer: Boolean,
+        pDist: Double,
+        pLat: Double
+    ): Boolean {
+        val count = liveRivals.size
+        // Collect up to 8 nearby active cars ahead within [-1.5..20.5 m]
+        var nNear = 0
+        val nearDist = DoubleArray(8)
+        val nearLat = DoubleArray(8)
+        if (includePlayer) {
+            val gp = pDist - myDist
+            if (gp in -1.5..20.5) {
+                nearDist[0] = pDist; nearLat[0] = pLat; nNear = 1
+            }
+        }
+        for (idx in 0 until count) {
+            if (idx == excludeRivalIdx || nNear >= 8) continue
+            val o = liveRivals[idx]
+            if (o.retired) continue
+            val g = o.totalDist - myDist
+            if (g in -1.5..20.5) {
+                nearDist[nNear] = o.totalDist
+                nearLat[nNear] = o.centerLat
+                nNear++
+            }
+        }
+        for (a in 0 until nNear) {
+            for (b in a + 1 until nNear) {
+                if (abs(nearDist[a] - nearDist[b]) < 8.5 && abs(nearLat[a] - nearLat[b]) > 1.55) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /** Check whether [candLat] is free of any other active car within longitudinal window [minGap..maxGap]. */
+    private fun isPassingLaneClear(
+        myDist: Double,
+        candLat: Double,
+        maxLat: Double,
+        excludeRivalIdx: Int,
+        includePlayer: Boolean,
+        pDist: Double,
+        pLat: Double,
+        minGap: Double = -5.8,
+        maxGap: Double = 17.5
+    ): Boolean {
+        if (abs(candLat) > maxLat - 0.08) return false
+        if (includePlayer) {
+            val gp = pDist - myDist
+            if (gp in minGap..maxGap && abs(pLat - candLat) < 2.22) return false
+        }
+        for (idx in liveRivals.indices) {
+            if (idx == excludeRivalIdx) continue
+            val o = liveRivals[idx]
+            if (o.retired) continue
+            val g = o.totalDist - myDist
+            if (g in minGap..maxGap && abs(o.centerLat - candLat) < 2.22) return false
+        }
+        return true
+    }
+
+    /**
+     * Auto-steer passing lane selection for the player's 1-slider car in Race mode:
+     * stays tucked in the slipstream down to ~15.5 m behind a car ahead, then smoothly pulls out
+     * into an open inside/outside lane (max 2-wide — never 3-wide!) to overtake wheel-to-wheel.
+     */
+    private fun updatePlayerOvertakeLane(dt: Double) {
+        if (mode != SessionMode.RACE || liveRivals.isEmpty() || !started || elapsed < 0.8) {
+            sim.targetLatOffset = 0.0
+            playerPassSide = 0
+            return
+        }
+        val g = track.geom
+        val totalLen = g.totalLen
+        val maxLat = g.halfWidth - 1.18
+        val pDist = laps.size * totalLen + sim.s
+        val lineLat = g.lineOffAt(sim.s)
+        val pLat = lineLat + sim.lat
+        val kAhead = g.lineCurvAt(sim.s + 0.45 * sim.v)
+        val absKNow = abs(g.lineCurvAt(sim.s))
+
+        // 1. If already overlapping alongside a rival (-4.8..5.0 m), hold our parallel lane cleanly
+        var alongsideRival: LiveRivalCar? = null
+        var bestAlongsideGap = Double.MAX_VALUE
+        for (r in liveRivals) {
+            if (r.retired) continue
+            val gap = r.totalDist - pDist
+            if (gap in -4.8..5.0 && abs(r.centerLat - pLat) < 3.6 && abs(gap) < bestAlongsideGap) {
+                bestAlongsideGap = abs(gap)
+                alongsideRival = r
+            }
+        }
+
+        var desiredOffset = 0.0
+        if (alongsideRival != null) {
+            val side = when {
+                playerPassSide != 0 -> playerPassSide
+                abs(pLat - alongsideRival.centerLat) > 0.25 -> if (pLat > alongsideRival.centerLat) 1 else -1
+                else -> if (alongsideRival.centerLat >= 0.0) -1 else 1
+            }
+            playerPassSide = side
+            val holdCenter = (alongsideRival.centerLat + side * PASS_LANE_OFFSET_M).coerceIn(-maxLat, maxLat)
+            desiredOffset = holdCenter - lineLat
+        } else {
+            // 2. Check if closing on a car ahead in our lane within 15.5 m (stay in tow above 15.5 m!)
+            val twoWide = hasTwoWideAhead(pDist, excludeRivalIdx = -1, includePlayer = false, pDist = pDist, pLat = pLat)
+            var blocker: LiveRivalCar? = null
+            var blockerGap = Double.MAX_VALUE
+            for (r in liveRivals) {
+                if (r.retired) continue
+                val gap = r.totalDist - pDist
+                if (gap in 0.0..15.5 && abs(r.centerLat - (lineLat + sim.targetLatOffset * 0.5)) < 2.20 && gap < blockerGap) {
+                    blockerGap = gap
+                    blocker = r
+                }
+            }
+            val closingFastEnough = blocker != null && (sim.v > blocker.v + 0.35 || (playerPassSide != 0 && blockerGap < 12.0))
+            if (blocker != null && closingFastEnough && !twoWide && (absKNow < 0.0085 || playerPassSide != 0)) {
+                // Prefer inside of upcoming corner (+kAhead = right turn => +lat is inside)
+                val preferred = when {
+                    playerPassSide != 0 -> playerPassSide
+                    abs(kAhead) > 0.0020 -> if (kAhead > 0.0) 1 else -1
+                    blocker.centerLat > 0.4 -> -1
+                    blocker.centerLat < -0.4 -> 1
+                    else -> -1
+                }
+                val cand1 = blocker.centerLat + preferred * PASS_LANE_OFFSET_M
+                val cand2 = blocker.centerLat - preferred * PASS_LANE_OFFSET_M
+                val chosenSide = when {
+                    isPassingLaneClear(pDist, cand1, maxLat, -1, false, pDist, pLat) -> preferred
+                    isPassingLaneClear(pDist, cand2, maxLat, -1, false, pDist, pLat) -> -preferred
+                    else -> 0
+                }
+                playerPassSide = chosenSide
+                if (chosenSide != 0) {
+                    val passCenter = (blocker.centerLat + chosenSide * PASS_LANE_OFFSET_M).coerceIn(-maxLat, maxLat)
+                    val blend = ((15.8 - blockerGap) / 5.5).coerceIn(0.0, 1.0)
+                    desiredOffset = (passCenter - lineLat) * blend
+                }
+            } else {
+                playerPassSide = 0
+            }
+        }
+
+        val maxSlew = 3.4 * dt
+        sim.targetLatOffset += (desiredOffset - sim.targetLatOffset).coerceIn(-maxSlew, maxSlew)
+    }
+
     private fun stepLiveRivals(dt: Double) {
         if (liveRivals.isEmpty()) return
         val g = track.geom
         val totalLen = g.totalLen
-        val maxLat = g.halfWidth - 1.12
+        val maxLat = g.halfWidth - 1.15
         val pDist = laps.size * totalLen + sim.s
         val pLat = sim.centerLateral()
         val pV = sim.v
+        val pAcc = sim.accelValue
         val pActive = !crashed && phase == Phase.RUNNING
         val raceTimeAfter = elapsed + dt
 
-        for (i in liveRivals.indices) {
+        // Sort rival indices front-to-back (descending totalDist) so trailing cars react cleanly
+        // to the exact lanes & speeds of cars ahead — preventing 3/4-wide bunching!
+        val nRivals = liveRivals.size
+        for (k in 0 until nRivals) rivalOrder[k] = k
+        for (a in 1 until nRivals) {
+            val key = rivalOrder[a]
+            val keyDist = liveRivals[key].totalDist
+            var b = a - 1
+            while (b >= 0 && liveRivals[rivalOrder[b]].totalDist < keyDist) {
+                rivalOrder[b + 1] = rivalOrder[b]
+                b--
+            }
+            rivalOrder[b + 1] = key
+        }
+
+        for (ord in 0 until nRivals) {
+            val i = rivalOrder[ord]
             val r = liveRivals[i]
             r.prevTotalDist = r.totalDist
             r.prevCenterLat = r.centerLat
@@ -1342,6 +1553,7 @@ class HotLapSession(
 
             if (r.retired) {
                 r.v = 0.0
+                r.lastAcc = 0.0
                 r.steer = 0.0
                 continue
             }
@@ -1350,22 +1562,215 @@ class HotLapSession(
             }
 
             val pullingOff = r.ai.dnf && r.totalDist >= r.dnfStopDist - 42.0
+            val travel = (r.totalDist - r.gridLongOff).coerceAtLeast(0.0)
+            val m = (travel / 75.0).coerceIn(0.0, 1.0)
+            val mSmooth = m * m * (3.0 - 2.0 * m)
+            val lineLat = g.lineOffAt(r.s)
             val kHere = g.lineCurvAt(r.s)
             val absK = abs(kHere)
+            val kAhead = g.lineCurvAt(r.s + 0.55 * r.v)
+            val baseTarget = if (r.finished) r.perf.topSpeed * 0.78 else g.interp(r.profile, r.s)
+            val inCornerZone = absK > 0.0040 || abs(kAhead) > 0.0052 || baseTarget < r.perf.topSpeed - 7.5
+
+            // ---- 1. Real-F1 lateral lane selection (single-file trains & max 2-wide overtaking!) --
+            var targetLat = r.gridSideLat * (1.0 - mSmooth) + lineLat * mSmooth
+            var hasClearPassLane = false
+            var inLaneLeadGap = Double.MAX_VALUE
+            var inLaneLeadV = Double.MAX_VALUE
+            var inLaneLeadAcc = 0.0
+            var forceYieldBehindTwoWide = false
+
+            if (pullingOff) {
+                val pullFrac = ((r.totalDist - (r.dnfStopDist - 42.0)) / 42.0).coerceIn(0.0, 1.0)
+                val parkSide = if (lineLat >= 0.0) 1.0 else -1.0
+                val parkLat = parkSide * (g.halfWidth + 2.35)
+                targetLat += (parkLat - targetLat) * (pullFrac * pullFrac * (3.0 - 2.0 * pullFrac))
+                r.passSide = 0
+            } else if (travel > 12.0) {
+                // Check if two cars strictly ahead of r (by >= 0.25 m, within 20 m) are ALREADY 2-wide:
+                // if so, a 3rd trailing car MUST yield & tuck behind rather than forming 3-wide or 4-wide!
+                var nStrictlyAhead = 0
+                val aheadD = DoubleArray(8)
+                val aheadL = DoubleArray(8)
+                val aheadV = DoubleArray(8)
+                val aheadA = DoubleArray(8)
+                if (pActive && pDist - r.totalDist in 0.25..20.5) {
+                    aheadD[0] = pDist; aheadL[0] = pLat; aheadV[0] = pV; aheadA[0] = pAcc; nStrictlyAhead = 1
+                }
+                for (j in 0 until nRivals) {
+                    if (j == i || nStrictlyAhead >= 8) continue
+                    val o = liveRivals[j]
+                    if (o.retired) continue
+                    val gAhead = o.totalDist - r.totalDist
+                    if (gAhead in 0.25..20.5) {
+                        aheadD[nStrictlyAhead] = o.totalDist
+                        aheadL[nStrictlyAhead] = o.centerLat
+                        aheadV[nStrictlyAhead] = o.v
+                        aheadA[nStrictlyAhead] = o.lastAcc
+                        nStrictlyAhead++
+                    }
+                }
+                var twoWideStrictlyAhead = false
+                var wallMinGap = Double.MAX_VALUE
+                var wallMinV = Double.MAX_VALUE
+                var wallMinAcc = 0.0
+                for (a in 0 until nStrictlyAhead) {
+                    for (b in a + 1 until nStrictlyAhead) {
+                        if (abs(aheadD[a] - aheadD[b]) < 8.5 && abs(aheadL[a] - aheadL[b]) > 1.55) {
+                            twoWideStrictlyAhead = true
+                            val gPair = min(aheadD[a], aheadD[b]) - r.totalDist
+                            if (gPair < wallMinGap) {
+                                wallMinGap = gPair
+                                wallMinV = min(aheadV[a], aheadV[b])
+                                wallMinAcc = min(aheadA[a], aheadA[b])
+                            }
+                        }
+                    }
+                }
+
+                // (a) Check if ALREADY side-by-side (-4.8..5.0 m) with another car (and NOT 3rd car behind a 2-wide pair!)
+                var sideOtherLat = Double.NaN
+                var sideBestGap = Double.MAX_VALUE
+                if (!twoWideStrictlyAhead) {
+                    fun checkAlongside(oDist: Double, oLat: Double) {
+                        val gap = oDist - r.totalDist
+                        if (gap in -4.8..5.0 && abs(oLat - r.centerLat) < 3.6 && abs(gap) < sideBestGap) {
+                            sideBestGap = abs(gap)
+                            sideOtherLat = oLat
+                        }
+                    }
+                    if (pActive) checkAlongside(pDist, pLat)
+                    for (j in 0 until nRivals) {
+                        if (j == i) continue
+                        val o = liveRivals[j]
+                        if (!o.retired) checkAlongside(o.totalDist, o.centerLat)
+                    }
+                } else {
+                    forceYieldBehindTwoWide = true
+                }
+
+                val twoWideAhead = twoWideStrictlyAhead || hasTwoWideAhead(r.totalDist, i, pActive, pDist, pLat)
+
+                if (!sideOtherLat.isNaN()) {
+                    val side = when {
+                        r.passSide != 0 && (r.centerLat - sideOtherLat) * r.passSide > -0.3 -> r.passSide
+                        abs(r.centerLat - sideOtherLat) > 0.20 -> if (r.centerLat > sideOtherLat) 1 else -1
+                        else -> if (r.gridPos % 2 == 1) -1 else 1
+                    }
+                    r.passSide = side
+                    targetLat = (sideOtherLat + side * PASS_LANE_OFFSET_M).coerceIn(-maxLat, maxLat)
+                    hasClearPassLane = true
+                } else {
+                    // (b) Find nearest car ahead blocking our racing line within 18 m
+                    var blockerGap = Double.MAX_VALUE
+                    var blockerLat = 0.0
+                    var blockerV = 0.0
+                    var hasBlocker = false
+
+                    fun considerAhead(oDist: Double, oLat: Double, oV: Double) {
+                        val gap = oDist - r.totalDist
+                        if (gap in 0.0..28.0) {
+                            if (gap <= 16.5 && (abs(oLat - lineLat) < 2.25 || abs(oLat - r.centerLat) < 2.15) && gap < blockerGap) {
+                                blockerGap = gap
+                                blockerLat = oLat
+                                blockerV = oV
+                                hasBlocker = true
+                            }
+                        }
+                    }
+                    if (pActive) considerAhead(pDist, pLat, pV)
+                    for (j in 0 until nRivals) {
+                        if (j == i) continue
+                        val o = liveRivals[j]
+                        if (!o.retired) considerAhead(o.totalDist, o.centerLat, o.v)
+                    }
+
+                    val minSpeedAdv = if (inCornerZone) 2.2 else 0.45
+                    val canAttemptPass = hasBlocker && !twoWideAhead &&
+                            (r.v > blockerV + minSpeedAdv || (r.passSide != 0 && blockerGap < 12.5)) &&
+                            (!inCornerZone || blockerGap < 10.5) && absK < 0.0082
+
+                    if (canAttemptPass) {
+                        val preferred = when {
+                            r.passSide != 0 -> r.passSide
+                            abs(kAhead) > 0.0020 -> if (kAhead > 0.0) 1 else -1
+                            blockerLat > 0.45 -> -1
+                            blockerLat < -0.45 -> 1
+                            else -> if (r.gridPos % 2 == 1) -1 else 1
+                        }
+                        val cand1 = blockerLat + preferred * PASS_LANE_OFFSET_M
+                        val cand2 = blockerLat - preferred * PASS_LANE_OFFSET_M
+                        val chosen = when {
+                            isPassingLaneClear(r.totalDist, cand1, maxLat, i, pActive, pDist, pLat) -> preferred
+                            isPassingLaneClear(r.totalDist, cand2, maxLat, i, pActive, pDist, pLat) -> -preferred
+                            else -> 0
+                        }
+                        r.passSide = chosen
+                        if (chosen != 0) {
+                            val passLane = (blockerLat + chosen * PASS_LANE_OFFSET_M).coerceIn(-maxLat, maxLat)
+                            val env = ((16.8 - blockerGap) / 5.8).coerceIn(0.0, 1.0)
+                            val envSmooth = env * env * (3.0 - 2.0 * env)
+                            targetLat += (passLane - targetLat) * envSmooth
+                            hasClearPassLane = abs(r.centerLat - blockerLat) >= 1.95
+                        }
+                    } else {
+                        r.passSide = 0
+                        // Tuck smoothly into slipstream / single-file queue behind the car ahead on straights
+                        if (hasBlocker && !inCornerZone && !twoWideAhead && blockerGap > 7.5) {
+                            targetLat += (blockerLat - targetLat) * 0.65
+                        }
+                    }
+                }
+
+                // Re-evaluate nearest car directly in front of our committed lane for kinematic spacing
+                inLaneLeadGap = Double.MAX_VALUE
+                inLaneLeadV = Double.MAX_VALUE
+                inLaneLeadAcc = 0.0
+                if (forceYieldBehindTwoWide && wallMinGap < Double.MAX_VALUE) {
+                    inLaneLeadGap = wallMinGap
+                    inLaneLeadV = wallMinV
+                    inLaneLeadAcc = wallMinAcc
+                }
+                fun checkCommittedLane(oDist: Double, oLat: Double, oV: Double, oAcc: Double) {
+                    val gap = oDist - r.totalDist
+                    val blocksChosenPath = if (r.passSide != 0 && !forceYieldBehindTwoWide) {
+                        abs(oLat - targetLat) < 1.88 || (gap < 6.2 && abs(oLat - r.centerLat) < 1.85)
+                    } else {
+                        abs(oLat - r.centerLat) < 1.98 || abs(oLat - targetLat) < 1.92
+                    }
+                    if (gap in 0.1..28.0 && blocksChosenPath && gap < inLaneLeadGap) {
+                        inLaneLeadGap = gap
+                        inLaneLeadV = oV
+                        inLaneLeadAcc = oAcc
+                    }
+                }
+                if (pActive) checkCommittedLane(pDist, pLat, pV, pAcc)
+                for (j in 0 until nRivals) {
+                    if (j == i) continue
+                    val o = liveRivals[j]
+                    if (!o.retired) checkCommittedLane(o.totalDist, o.centerLat, o.v, o.lastAcc)
+                }
+            }
+
+            // Off-line dirty-air / marbles cornering penalty when compromised off the ideal line
+            val offLineDist = abs(r.centerLat - lineLat)
+            val cornerCompromise = if (inCornerZone && offLineDist > 1.25 && !pullingOff) {
+                1.0 - (0.032 * ((offLineDist - 1.25) / 1.5).coerceIn(0.0, 1.0))
+            } else 1.0
+
             val tow = if (pullingOff || r.finished) 0.0 else r.slipstream.coerceIn(0.0, 1.0)
             val effTop = r.perf.topSpeed * (1.0 + 0.058 * tow)
-
-            // Longitudinal throttle / brake control using the rival's physics envelope + slipstream tow
-            val baseTarget = if (r.finished) r.perf.topSpeed * 0.78 else g.interp(r.profile, r.s)
             val onStraight = absK < 0.0028 && baseTarget >= r.perf.topSpeed - 0.35 && !r.finished
-            val targetV = if (pullingOff) 8.0 else if (onStraight) effTop else baseTarget
+            val targetV = when {
+                pullingOff -> 8.0
+                onStraight -> effTop
+                else -> baseTarget * cornerCompromise
+            }
 
-            val ctrl = if (pullingOff) {
-                -0.45
-            } else if (onStraight && r.v < effTop) {
-                1.0
-            } else {
-                ReferenceDriver.controlTarget(track, targetV, r.s, r.v, r.perf)
+            val ctrl = when {
+                pullingOff -> -0.45
+                onStraight && r.v < effTop -> 1.0
+                else -> ReferenceDriver.controlTarget(track, targetV, r.s, r.v, r.perf)
             }
             val throttle = ctrl.coerceIn(0.0, 1.0)
             val brake = (-ctrl).coerceIn(0.0, 1.0)
@@ -1380,8 +1785,38 @@ class HotLapSession(
             acc -= r.perf.dragAt(r.v) * (1.0 - 0.30 * tow)
             acc -= (1.0 - throttle) * r.perf.engineBrakeAt(r.v)
 
+            // ---- 2. Exact two-body kinematic F1 following (a_trail <= a_lead - closing^2 / 2*cushion):
+            //         zero false braking on straights, instant smooth brake-matching in braking zones! --
+            val followRange = if (inCornerZone || forceYieldBehindTwoWide) 28.0 else 17.5
+            if (!pullingOff && travel > 10.0 && (!hasClearPassLane || forceYieldBehindTwoWide) && inLaneLeadGap < followRange) {
+                val maxBrakeDecel = r.perf.brakeAt(r.v) + r.perf.dragAt(r.v)
+                val targetGap = if (forceYieldBehindTwoWide) 7.2 else 6.4
+                val closing = r.v - inLaneLeadV
+                // Smoothly match lead car's braking deceleration when following within 22 m
+                val leadBrkMatch = if (inLaneLeadAcc < -1.0) {
+                    val prox = ((22.0 - inLaneLeadGap) / 11.0).coerceIn(0.0, 1.0)
+                    inLaneLeadAcc * prox
+                } else 0.0
+                val kinDecel = if (closing > 0.05) {
+                    val cushion = (inLaneLeadGap - targetGap).coerceAtLeast(0.40)
+                    (closing * closing) / (2.0 * cushion)
+                } else 0.0
+                if (leadBrkMatch < -0.5 || kinDecel > 0.6) {
+                    val followAcc = leadBrkMatch - kinDecel * 1.15
+                    acc = min(acc, followAcc).coerceAtLeast(-maxBrakeDecel)
+                }
+                if (inLaneLeadGap < targetGap + 0.6) {
+                    val gapErr = (targetGap + 0.6) - inLaneLeadGap
+                    val trim = gapErr * 5.0 + closing.coerceAtLeast(-1.0) * 3.5
+                    if (trim > 0.0) {
+                        acc = min(acc, leadBrkMatch + 0.4 - trim).coerceAtLeast(-maxBrakeDecel)
+                    }
+                }
+            }
+
             val hardCap = if (tow > 0.005 || r.v > r.perf.topSpeed) r.perf.topSpeed * 1.068 else r.perf.topSpeed
             val vNext = (r.v + acc * dt).coerceIn(0.0, hardCap)
+            r.lastAcc = (vNext - r.v) / dt
             val dsStep = 0.5 * (r.v + vNext) * dt
             r.v = vNext
             r.totalDist += dsStep
@@ -1407,79 +1842,9 @@ class HotLapSession(
                 }
             }
 
-            // Smooth lateral lane tracking + locked-side wheel-to-wheel overtaking
-            val travel = (r.totalDist - r.gridLongOff).coerceAtLeast(0.0)
-            val m = (travel / 75.0).coerceIn(0.0, 1.0)
-            val mSmooth = m * m * (3.0 - 2.0 * m)
-            val lineLat = g.lineOffAt(r.s)
-            var targetLat = r.gridSideLat * (1.0 - mSmooth) + lineLat * mSmooth
-
-            if (pullingOff) {
-                val pullFrac = ((r.totalDist - (r.dnfStopDist - 42.0)) / 42.0).coerceIn(0.0, 1.0)
-                val parkSide = if (lineLat >= 0.0) 1.0 else -1.0
-                val parkLat = parkSide * (g.halfWidth + 2.35)
-                targetLat += (parkLat - targetLat) * (pullFrac * pullFrac * (3.0 - 2.0 * pullFrac))
-            } else if (travel > 16.0) {
-                // Find nearest car ahead/alongside blocking our lane so we pull out cleanly to overtake
-                var blockerGap = Double.MAX_VALUE
-                var blockerLat = 0.0
-                var hasBlocker = false
-
-                fun considerBlocker(otherDist: Double, otherLat: Double, otherV: Double, isPlayer: Boolean) {
-                    val gap = otherDist - r.totalDist
-                    if (gap in -6.8..24.0) {
-                        val closingOrAlongside = gap < 11.0 || r.v > otherV - 0.8 || isPlayer
-                        val blockingLane = abs(otherLat - lineLat) < 2.45 || r.passSide != 0
-                        if (closingOrAlongside && blockingLane && abs(gap) < abs(blockerGap)) {
-                            // Only yield laterally if we are the trailing car OR the other car is the player
-                            if (gap >= -1.5 || isPlayer) {
-                                blockerGap = gap
-                                blockerLat = otherLat
-                                hasBlocker = true
-                            }
-                        }
-                    }
-                }
-
-                if (pActive) considerBlocker(pDist, pLat, pV, isPlayer = true)
-                for (j in liveRivals.indices) {
-                    if (i == j) continue
-                    val o = liveRivals[j]
-                    if (o.retired) continue
-                    if (o.totalDist >= r.totalDist - 1.5 && (o.totalDist > r.totalDist || o.gridPos < r.gridPos)) {
-                        considerBlocker(o.totalDist, o.centerLat, o.v, isPlayer = false)
-                    }
-                }
-
-                if (hasBlocker) {
-                    if (r.passSide == 0) {
-                        val roomLeft = blockerLat - (-maxLat)
-                        val roomRight = maxLat - blockerLat
-                        r.passSide = when {
-                            roomLeft < 2.35 -> 1
-                            roomRight < 2.35 -> -1
-                            abs(r.centerLat - blockerLat) > 0.35 -> if (r.centerLat > blockerLat) 1 else -1
-                            roomRight > roomLeft + 0.6 -> 1
-                            roomLeft > roomRight + 0.6 -> -1
-                            else -> if (r.gridPos % 2 == 1) -1 else 1
-                        }
-                    }
-                    val passLane = (blockerLat + r.passSide * 2.35).coerceIn(-maxLat, maxLat)
-                    val env = when {
-                        blockerGap > 12.0 -> ((24.0 - blockerGap) / 12.0).coerceIn(0.0, 1.0)
-                        blockerGap >= -4.0 -> 1.0
-                        else -> ((blockerGap + 6.8) / 2.8).coerceIn(0.0, 1.0)
-                    }
-                    val envSmooth = env * env * (3.0 - 2.0 * env)
-                    targetLat += (passLane - targetLat) * envSmooth
-                } else {
-                    r.passSide = 0
-                }
-            }
-
-            val maxLatSpeed = (1.2 + 0.085 * r.v).coerceAtMost(4.2)
-            val desiredLatVel = ((targetLat - r.centerLat) * 4.8).coerceIn(-maxLatSpeed, maxLatSpeed)
-            r.latVel += (desiredLatVel - r.latVel) * min(1.0, dt * 12.0)
+            val maxLatSpeed = (1.3 + 0.082 * r.v).coerceAtMost(4.1)
+            val desiredLatVel = ((targetLat - r.centerLat) * 4.6).coerceIn(-maxLatSpeed, maxLatSpeed)
+            r.latVel += (desiredLatVel - r.latVel) * min(1.0, dt * 11.5)
             r.centerLat += r.latVel * dt
             if (!pullingOff && !r.retired) {
                 r.centerLat = r.centerLat.coerceIn(-maxLat, maxLat)
@@ -1493,6 +1858,180 @@ class HotLapSession(
             val laneAngle = if (r.v > 4.0) atan2(r.latVel, max(r.v, 8.0)).coerceIn(-0.16, 0.16) else 0.0
             r.heading = roadH + dh * mSmooth + laneAngle
             r.steer = if (r.v < 2.0) 0.0 else atan(CarSim.WHEELBASE * kHere).coerceIn(-0.42, 0.42)
+        }
+    }
+
+    /**
+     * Physical car-to-car contact & crash resolution across all 22 cars (4.75 m x 1.90 m chassis):
+     * - Heavy collisions (high closing speed rear-end / divebomb / T-bone) cause terminal race crashes (DNF).
+     * - Wheel-to-wheel rubs & light taps apply rigid-body separation, momentum transfer, speed scrub, and rumble.
+     * - Pairwise rival separation guarantees cars never sit on top of each other.
+     */
+    private fun resolveCarCollisions(dt: Double) {
+        if (mode != SessionMode.RACE || liveRivals.isEmpty() || !started || elapsed < 0.25) return
+        if (playerContactCooldown > 0.0) playerContactCooldown = (playerContactCooldown - dt).coerceAtLeast(0.0)
+        if (rivalCrashToastCooldown > 0.0) rivalCrashToastCooldown = (rivalCrashToastCooldown - dt).coerceAtLeast(0.0)
+
+        val g = track.geom
+        val totalLen = g.totalLen
+        val maxLat = g.halfWidth - 1.05
+        var pDist = laps.size * totalLen + sim.s
+        var pLat = sim.centerLateral()
+
+        // 1. Player <-> Rival contact & crash physics
+        if (!crashed && phase == Phase.RUNNING) {
+            for (r in liveRivals) {
+                // Mechanical retirees parked off-track in runoff are clear; cars on-track can be hit!
+                if (r.retired && !r.crashedOut && abs(r.centerLat) > g.halfWidth + 1.4) continue
+                val dLong = r.totalDist - pDist
+                val dLat = r.centerLat - pLat
+                if (abs(dLong) >= CAR_HITBOX_LONG_M || abs(dLat) >= CAR_HITBOX_LAT_M) continue
+
+                val longClosing = if (dLong >= 0.0) (sim.v - r.v) else (r.v - sim.v)
+                val pLatVelWorld = sim.v * sin(sim.gamma)
+                val latClosing = if (dLat >= 0.0) (pLatVelWorld - r.latVel) else (r.latVel - pLatVelWorld)
+                val impactSpeed = max(longClosing, 0.0) + 0.85 * max(latClosing, 0.0)
+                val deepOverlap = abs(dLong) < 3.05 && abs(dLat) < 1.22 && impactSpeed >= 14.5
+
+                if (impactSpeed >= PLAYER_CRASH_CLOSING_MPS || deepOverlap) {
+                    crashed = true
+                    val billM = recordCrashDamage()
+                    if (impactSpeed >= RIVAL_TAKEOUT_CLOSING_MPS) {
+                        r.retired = true
+                        r.crashedOut = true
+                        r.v = 0.0
+                    }
+                    val c = g.activeOrRecentCorner(sim.s)
+                    val where = if (c != null) " at T${c.num}" else ""
+                    voidHeadline = "Collided with ${r.code}$where"
+                    voidReason = "Heavy car-to-car contact broke the suspension and ended your race."
+                    events.add(SessionEvent(EventKind.CRASH, "Collided with ${r.code} (-\$${"%.2f".format(billM)}M repairs)"))
+                    phase = Phase.FINISHED
+                    events.add(SessionEvent(EventKind.FINISH, "DNF"))
+                    return
+                }
+
+                // Wheel-to-wheel rub or light nose-to-diffuser tap: smooth spring-damper pushback + speed scrub
+                val penLong = (CAR_HITBOX_LONG_M - abs(dLong)) / CAR_HITBOX_LONG_M
+                val penLat = (CAR_HITBOX_LAT_M - abs(dLat)) / CAR_HITBOX_LAT_M
+                if (penLat <= penLong) {
+                    val pushDir = if (abs(dLat) > 0.02) sign(dLat) else (if (pLat <= 0.0) 1.0 else -1.0)
+                    val sep = min((CAR_HITBOX_LAT_M + 0.06 - abs(dLat)).coerceAtLeast(0.0), 8.5 * dt)
+                    sim.lat -= 0.45 * sep * pushDir
+                    if (!r.retired) {
+                        r.centerLat = (r.centerLat + 0.55 * sep * pushDir).coerceIn(-maxLat, maxLat)
+                        r.latVel += pushDir * (14.0 * dt)
+                        r.v = (r.v - 8.0 * dt).coerceAtLeast(0.0)
+                    }
+                    sim.yawVel = (sim.yawVel - pushDir * (4.5 * dt)).coerceIn(-4.0, 4.0)
+                    sim.v = (sim.v - 12.0 * dt).coerceAtLeast(0.0)
+                } else {
+                    if (dLong >= 0.0) {
+                        // Player tapped rival from behind: smooth elastic bumper transfer
+                        val backOff = min((CAR_HITBOX_LONG_M + 0.08 - dLong).coerceAtLeast(0.0), 12.0 * dt)
+                        sim.s = ((sim.s - backOff * 0.65) % totalLen + totalLen) % totalLen
+                        if (!r.retired) {
+                            r.totalDist += backOff * 0.35
+                            r.s = ((r.totalDist % totalLen) + totalLen) % totalLen
+                            r.v = (r.v + 12.0 * dt).coerceAtMost(r.perf.topSpeed * 1.05)
+                        }
+                        if (sim.v > r.v - 0.6) {
+                            sim.v = (sim.v - max(sim.v - r.v + 0.8, 1.5) * min(1.0, dt * 18.0)).coerceAtLeast(0.0)
+                        }
+                    } else {
+                        // Rival tapped player from behind: smooth monotonic deceleration
+                        val backOff = min((CAR_HITBOX_LONG_M + 0.08 - (-dLong)).coerceAtLeast(0.0), 12.0 * dt)
+                        if (!r.retired) {
+                            val rStep = (r.totalDist - r.prevTotalDist).coerceAtLeast(0.0)
+                            val appliedBack = min(backOff * 0.75, rStep * 0.55)
+                            r.totalDist -= appliedBack
+                            r.s = ((r.totalDist % totalLen) + totalLen) % totalLen
+                            if (r.v > sim.v - 0.6) {
+                                r.v = (r.v - max(r.v - sim.v + 0.8, 1.5) * min(1.0, dt * 18.0)).coerceAtLeast(0.0)
+                            }
+                        }
+                        sim.v = (sim.v + 8.0 * dt).coerceAtMost(perf.topSpeed * 1.05)
+                    }
+                }
+                pDist = laps.size * totalLen + sim.s
+                pLat = sim.centerLateral()
+                sim.contactRumble = 0.85f
+                if (playerContactCooldown <= 0.0) {
+                    playerContactCooldown = 1.1
+                    events.add(SessionEvent(EventKind.CONTACT, "Contact with ${r.code}!"))
+                }
+            }
+        }
+
+        // 2. Rival <-> Rival collision & strict non-overlap pass (re-sorted on post-step totalDist)
+        val nRivals = liveRivals.size
+        for (k in 0 until nRivals) rivalOrder[k] = k
+        for (x in 1 until nRivals) {
+            val key = rivalOrder[x]
+            val keyD = liveRivals[key].totalDist
+            var y = x - 1
+            while (y >= 0 && liveRivals[rivalOrder[y]].totalDist < keyD) {
+                rivalOrder[y + 1] = rivalOrder[y]
+                y--
+            }
+            rivalOrder[y + 1] = key
+        }
+        for (a in 0 until nRivals) {
+            val rLead = liveRivals[rivalOrder[a]]
+            if (rLead.retired && !rLead.crashedOut) continue
+            for (b in a + 1 until nRivals) {
+                val rTrail = liveRivals[rivalOrder[b]]
+                if (rTrail.retired) continue
+                val dLong = rLead.totalDist - rTrail.totalDist
+                if (dLong > CAR_HITBOX_LONG_M + 0.5) break
+                val dLat = rLead.centerLat - rTrail.centerLat
+                if (abs(dLong) >= CAR_HITBOX_LONG_M || abs(dLat) >= CAR_HITBOX_LAT_M) continue
+
+                val longClosing = rTrail.v - rLead.v
+                val latClosing = if (dLat >= 0.0) (rTrail.latVel - rLead.latVel) else (rLead.latVel - rTrail.latVel)
+                val impactSpeed = max(longClosing, 0.0) + 0.80 * max(latClosing, 0.0)
+
+                if (impactSpeed >= RIVAL_RIVAL_CRASH_MPS) {
+                    val parkSide = if (rTrail.centerLat >= 0.0) 1.0 else -1.0
+                    rTrail.retired = true; rTrail.crashedOut = true; rTrail.v = 0.0
+                    rTrail.centerLat = (parkSide * (g.halfWidth + 1.8))
+                    if (!rLead.retired) {
+                        rLead.retired = true; rLead.crashedOut = true; rLead.v = 0.0
+                        rLead.centerLat = (-parkSide * (g.halfWidth + 1.8))
+                    }
+                    if (rivalCrashToastCooldown <= 0.0) {
+                        rivalCrashToastCooldown = 3.0
+                        events.add(SessionEvent(EventKind.CRASH, "${rLead.code} & ${rTrail.code} crashed!"))
+                    }
+                    continue
+                }
+
+                val penLong = (CAR_HITBOX_LONG_M - abs(dLong)) / CAR_HITBOX_LONG_M
+                val penLat = (CAR_HITBOX_LAT_M - abs(dLat)) / CAR_HITBOX_LAT_M
+                if (penLat <= penLong) {
+                    val pushDir = if (abs(dLat) > 0.02) sign(dLat) else (if (rTrail.gridPos % 2 == 0) 1.0 else -1.0)
+                    val sep = (CAR_HITBOX_LAT_M + 0.08 - abs(dLat)).coerceAtLeast(0.0)
+                    if (!rLead.retired) {
+                        rLead.centerLat = (rLead.centerLat + 0.50 * sep * pushDir).coerceIn(-maxLat, maxLat)
+                        rTrail.centerLat = (rTrail.centerLat - 0.50 * sep * pushDir).coerceIn(-maxLat, maxLat)
+                    } else {
+                        rTrail.centerLat = (rTrail.centerLat - sep * pushDir).coerceIn(-maxLat, maxLat)
+                    }
+                } else {
+                    val overlap = (CAR_HITBOX_LONG_M + 0.10 - dLong).coerceAtLeast(0.0)
+                    val trailStep = (rTrail.totalDist - rTrail.prevTotalDist).coerceAtLeast(0.0)
+                    val maxBack = (trailStep * 0.65).coerceAtLeast(0.0)
+                    val backApplied = min(overlap, maxBack)
+                    rTrail.totalDist -= backApplied
+                    rTrail.s = ((rTrail.totalDist % totalLen) + totalLen) % totalLen
+                    val rem = overlap - backApplied
+                    if (rem > 0.0 && !rLead.retired) {
+                        rLead.totalDist += rem
+                        rLead.s = ((rLead.totalDist % totalLen) + totalLen) % totalLen
+                    }
+                    rTrail.v = min(rTrail.v, (rLead.v - 0.6).coerceAtLeast(0.0))
+                }
+            }
         }
     }
 
@@ -1542,7 +2081,7 @@ class HotLapSession(
         val totalLen = track.geom.totalLen
         val refSec = if (track.refLapSec > 0.0) track.refLapSec else track.def.targetPoleSec
         return liveRivals.map { r ->
-            if (r.ai.dnf) {
+            if (r.ai.dnf || r.crashedOut) {
                 RaceAi(r.ai.driverId, r.recordedLaps.toList(), dnf = true)
             } else if (r.recordedLaps.size >= totalLaps) {
                 RaceAi(r.ai.driverId, r.recordedLaps.take(totalLaps), dnf = false)
@@ -1646,8 +2185,11 @@ class HotLapSession(
 
         updateCornerDiagnostic(dt)
         updateAllSlipstreams()
+        updatePlayerOvertakeLane(dt)
         sim.step(inp, dt)
         stepLiveRivals(dt)
+        resolveCarCollisions(dt)
+        if (crashed && phase == Phase.FINISHED) return
         elapsed += dt
         lapClock += dt
         val sp = sim.v * 3.6
@@ -1843,6 +2385,16 @@ class HotLapSession(
     fun bestLapTime(): Double = bestLap()?.time ?: -1.0
 
     companion object {
+        /** Wheel-to-wheel passing lane separation (m): 1.90 m F1 width + 0.75 m racing room. */
+        const val PASS_LANE_OFFSET_M = 2.65
+        /** Physical car-to-car bounding envelope (m) for 4.75 m x 1.90 m 2026 F1 chassis. */
+        const val CAR_HITBOX_LONG_M = 4.48
+        const val CAR_HITBOX_LAT_M = 1.82
+        /** Closing speed thresholds (m/s, ~66+ kph differential) for terminal suspension/wing-breaking crashes. */
+        const val PLAYER_CRASH_CLOSING_MPS = 18.5
+        const val RIVAL_TAKEOUT_CLOSING_MPS = 21.0
+        const val RIVAL_RIVAL_CRASH_MPS = 19.5
+
         fun formatLap(t: Double): String {
             if (t < 0) return "--:--.---"
             val m = (t / 60).toInt()
