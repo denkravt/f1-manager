@@ -1142,7 +1142,7 @@ class SimBehaviorTest {
             assertTrue("Pace Car accelerates realistically out of hairpin (<145 kph avg over first 20 m, got ${"%.1f".format(avgExitKmh)})", avgExitKmh < 145.0)
         }
 
-        // 3. Rear slide snaps back fast (<0.32 s) with an authentic underdamped fishtail rebound!
+        // 3. Rear slide straightens smoothly (~0.18-0.55 s) without violent opposite-side snap-back whiplash!
         val barca = TrackCache.get(GameData.circuitById["barcelona"]!!)
         val slideSim = CarSim(barca, CarPerf.BASE).apply {
             v = ReferenceDriver.speedProfile(barca, CarPerf.BASE)[0]
@@ -1153,19 +1153,56 @@ class SimBehaviorTest {
         val sign0 = kotlin.math.sign(yaw0)
         assertTrue("built meaningful slide (yaw0=${"%.2f".format(yaw0)})", abs(yaw0) > 0.12)
 
-        var snapTime = -1.0
-        var minOppositeProduct = Double.MAX_VALUE
+        var recoveryTime = -1.0
+        var minSameSign = Double.MAX_VALUE
+        var maxYawRateDeg = 0.0
+        var prevYaw = yaw0
         for (step in 1..65) {
-            slideSim.step(0.0, 0.01) // lift off throttle: slicks regrip and snap the tail back!
-            val relYaw = slideSim.yaw - (barca.geom.lineCurvAt(slideSim.s) * 0.4)
-            if (snapTime < 0.0 && abs(slideSim.yaw) < abs(yaw0) * 0.35) {
-                snapTime = step * 0.01
+            slideSim.step(0.0, 0.01) // lift off throttle: slicks regrip smoothly without tank-slapper whiplash
+            if (recoveryTime < 0.0 && abs(slideSim.yaw) < abs(yaw0) * 0.35) {
+                recoveryTime = step * 0.01
             }
-            minOppositeProduct = minOf(minOppositeProduct, slideSim.yaw * sign0)
-            val _ignore = relYaw
+            minSameSign = minOf(minSameSign, slideSim.yaw * sign0)
+            maxYawRateDeg = maxOf(maxYawRateDeg, Math.toDegrees(abs(slideSim.yaw - prevYaw) / 0.01))
+            prevYaw = slideSim.yaw
         }
-        println("slide snap-back: yaw0=${"%.3f".format(yaw0)} snapTime=${"%.2f".format(snapTime)}s minSameSign=${"%.3f".format(minOppositeProduct)} finalYaw=${"%.3f".format(slideSim.yaw)}")
-        assertTrue("slide snaps back fast within 0.34 s (got ${snapTime}s)", snapTime in 0.01..0.34)
-        assertTrue("underdamped rear regrip produces fishtail snap-back past steady-state (minSameSign=${"%.3f".format(minOppositeProduct)})", minOppositeProduct < abs(yaw0) * 0.08)
+        println("slide smooth recovery: yaw0=${"%.3f".format(yaw0)} recoveryTime=${"%.2f".format(recoveryTime)}s minSameSign=${"%.3f".format(minSameSign)} maxRate=${"%.1f".format(maxYawRateDeg)}deg/s finalYaw=${"%.3f".format(slideSim.yaw)}")
+        assertTrue("slide straightens promptly within 0.58 s (got ${recoveryTime}s)", recoveryTime in 0.10..0.58)
+        assertTrue("no violent opposite-side snap-back overshoot (minSameSign=${"%.3f".format(minSameSign)})", minSameSign > -abs(yaw0) * 0.16)
+        assertTrue("yaw recovery rate is smooth without violent screen whip (<165 deg/s, got ${"%.1f".format(maxYawRateDeg)})", maxYawRateDeg < 165.0)
+    }
+
+    @Test
+    fun singaporeQualifyingChicaneTurnsCleanlyWithoutTrackLimits() {
+        val singapore = TrackCache.get(GameData.circuitById["singapore"]!!)
+        val prof = ReferenceDriver.speedProfile(singapore, CarPerf.BASE)
+        val g = singapore.geom
+
+        val session = HotLapSession(SessionMode.QUALIFYING, singapore, CarPerf.BASE)
+        session.begin()
+        var maxCenterLat = 0.0
+        // Drive the flying run-up + first 650 m (through T1 -> T2 -> T3 chicane complex) using a
+        // slightly conservative human-style moderate brake (~48-62%) rather than machine-perfect inputs
+        var steps = 0
+        while (steps < 2200 && session.phase == HotLapSession.Phase.RUNNING &&
+            (session.approaching || session.sim.s < 650.0 || session.sim.s > g.totalLen - 300.0)
+        ) {
+            val targetV = g.interp(prof, session.sim.s)
+            val humanInput = when {
+                session.sim.v > targetV + 3.5 -> -0.60
+                session.sim.v > targetV + 0.8 -> -0.46
+                session.sim.v < targetV - 2.0 -> 0.88
+                else -> 0.25
+            }
+            session.step(humanInput, 0.01)
+            if (!session.approaching) {
+                maxCenterLat = maxOf(maxCenterLat, abs(session.sim.centerLateral()))
+            }
+            steps++
+        }
+        println("Singapore Q T1-T3 chicane: steps=$steps s=${"%.1f".format(session.sim.s)}m maxCenterLat=${"%.2f".format(maxCenterLat)}m/${g.halfWidth}m phase=${session.phase}")
+        assertEquals("Singapore Qualifying T1-T3 chicane stays valid without Track Limits", HotLapSession.Phase.RUNNING, session.phase)
+        assertEquals("zero off-track violations", 0, session.totalOffTracks)
+        assertTrue("car turns cleanly with comfortable margin inside 7.4m white lines (got ${"%.2f".format(maxCenterLat)}m)", maxCenterLat < g.halfWidth - 0.35)
     }
 }

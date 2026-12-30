@@ -63,9 +63,13 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.16.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.17.0-debug.apk`.
 
 ## Changelog
+
+- **1.17.0** — Smooth, controlled slide recovery (no violent snap-back whiplash) & full physical cornering grip authority to prevent unwarranted track limits:
+  - **Eliminated violent slide snap-back**: added directional slide-unwind damping (`dampCoeff` ramping strictly when an oversteer slide swings back toward steady-state while keeping normal corner turn-in crisp), softened counter-steer gain (`0.54` with `-0.11` yaw-rate damping), and restored `15 Hz` camera heading smoothing around the rear axle so rear slides straighten progressively in `~0.35–0.42 s` without whipping the screen past center; also removed lane angle (`gamma`) from the HUD `"SLIDE"` trigger so normal off-line cornering never shows a false slide warning.
+  - **Full cornering grip & track-edge guard (`edgeGuard`)**: unlocked 100% of physical tyre cornering authority whenever actively braking (`>=28%` brake) or drifting into the outer `2.9 m` of asphalt before the white track-limits line (`edgeGuard` ramping across `|cLat| = 4.5 → 6.9 m` while preserving the speed-sensitive cyan guide near the middle of the road), gave `0..78%` slider travel full 1:1 braking deceleration, and expanded circuit cornering grip headroom (`CORNER_GRIP_MARGIN = 0.835`) so chicanes and tight turns (such as Singapore `T1 → T2`) turn cleanly using all available front grip without hitting unwarranted track limits. 43 JVM unit tests pass.
 
 - **1.16.0** — Forgiving trail-brake turn-in, responsive straightaway line rejoin & direct off-track recovery, real-physics Pace Car acceleration, and underdamped slide snap-back / fishtailing:
   - **Forgiving brake pedal curve & crisp trail-brake turn-in**: added a progressive touchscreen brake curve (`InputController.physicsInput()`) mapping the first `86%` of downward slider travel smoothly across `0..78%` unlocked threshold/trail braking so only burying the bottom `14%` locks the wheels; raised high-speed aero lock headroom (`up to 89%`) and faster unlock release (`<75%`); and made light/medium trail-braking actively boost front turn-in bite (`+7%` front contact-patch load + unlocked turn-in steering budget) instead of locking up and refusing to turn.

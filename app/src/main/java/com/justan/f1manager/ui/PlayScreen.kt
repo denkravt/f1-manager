@@ -135,18 +135,18 @@ private class InputController {
     }
 
     /**
-     * Progressive touchscreen brake-pedal curve: the first 86% of downward slider travel maps
-     * smoothly to 0..78% unlocked threshold/trail braking (so firm braking turns cleanly without
-     * accidental lockup), while only burying the bottom 14% into BRK crosses the lockup threshold.
+     * Touchscreen brake-pedal curve: 0..78% downward slider travel delivers full 1:1 stopping power
+     * (so 40-50% braking slows the car crisply for chicanes!), 78..93% holds peak unlocked threshold
+     * braking, and only burying the bottom 7% into BRK crosses into full wheel lockup.
      */
     fun physicsInput(): Double {
         val v = value.coerceIn(-1f, 1f)
         if (v >= 0f) return v.toDouble()
         val b = -v
-        val mapped = if (b <= 0.86f) {
-            (b / 0.86f) * 0.78f
-        } else {
-            0.78f + ((b - 0.86f) / 0.14f) * 0.22f
+        val mapped = when {
+            b <= 0.78f -> b
+            b <= 0.93f -> 0.78f + ((b - 0.78f) / 0.15f) * 0.025f
+            else -> 0.805f + ((b - 0.93f) / 0.07f) * 0.195f
         }
         return -mapped.coerceIn(0f, 1f).toDouble()
     }
@@ -797,13 +797,15 @@ fun PlayScreen(
                     viewS = sDisp; viewLat = lDisp; viewV = vDisp
                     viewElapsed = prevElapsed + (session.elapsed - prevElapsed) * alpha
                     viewAlpha = alpha
-                    // Lap Rat instant nose-up camera anchored on the rear axle: the player car stays
-                    // crisp upright on screen while the circuit rotates instantaneously with the car's
-                    // nose and diagonal dark rubber tracks stream out at the true slip angle yaw!
+                    // Smooth nose-up camera tracking (~15 Hz) filters out harsh angular snap-back
+                    // spikes while keeping corner rotation responsive around the rear axle!
                     val travelHead = geom.lineHeadingAt(sDisp) + gDisp
                     val noseHead = travelHead + yDisp
                     viewNoseHead = noseHead
-                    viewHead = noseHead
+                    var dh = noseHead - viewHead
+                    while (dh > Math.PI) dh -= 2 * Math.PI
+                    while (dh < -Math.PI) dh += 2 * Math.PI
+                    viewHead = viewHead + dh * (1.0 - kotlin.math.exp(-dt * 15.0))
                 } else {
                     viewS = sim.s; viewLat = sim.lat; viewV = sim.v
                     viewHead = sim.noseHeading()
@@ -968,10 +970,9 @@ fun PlayScreen(
 
     // travel direction vs the line (gamma) and nose vs travel (yaw): the car visibly points into a
     // slide and rotates with the tail stepping out
-    val slip = sim.gamma.coerceIn(-1.0, 1.0)
-    val underSlide = ((sim.frontSlipRatio - 1.0) * 0.75).coerceIn(0.0, 1.0)
-    val slideAmt = max(abs(slip) * 2.0 + abs(sim.yaw) * 1.2, underSlide).coerceIn(0.0, 1.0).toFloat()
-    val slidingNow = slideAmt > 0.18f || sim.locked
+    val underSlide = ((sim.frontSlipRatio - 1.04) * 0.75).coerceIn(0.0, 1.0)
+    val slideAmt = max(abs(sim.yaw) * 1.4, max(underSlide, max(sim.frontLockFrac, sim.rearLockFrac))).coerceIn(0.0, 1.0).toFloat()
+    val slidingNow = sim.sliding || sim.locked
     // Slider is active throughout RUNNING — including the 3-2-1 start countdown & flying run-up
     val controlsActive = running
     val cdNumber = when {
@@ -1164,7 +1165,13 @@ fun PlayScreen(
 
             // ------- player car: crisp upright Lap Rat nose-up framing (no cartoon puff smoke circles;
             //         sliding is portrayed cleanly via crisp dark world rubber tracks & diagonal road motion!)
-            drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f), steer = sim.steer.toFloat())
+            var carRelCam = noseHead - head
+            while (carRelCam > Math.PI) carRelCam -= 2.0 * Math.PI
+            while (carRelCam < -Math.PI) carRelCam += 2.0 * Math.PI
+            val playerRotDeg = Math.toDegrees(carRelCam).toFloat().coerceIn(-28f, 28f)
+            rotate(playerRotDeg, pivot = Offset(rearScreenX, rearScreenY)) {
+                drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f), steer = sim.steer.toFloat())
+            }
             if (sim.offTrack && viewVd > 8.0) {
                 for (i in 0 until 4) {
                     val ph = ((t * 0.045f + i * 0.25f) % 1f)
@@ -1391,7 +1398,7 @@ fun PlayScreen(
             // bottom-left driver card
             DriverCard(
                 spec, session, sim, world, livePos, pacePos, liveDelta, started, input.value, viewVd,
-                (abs(slip) * 2.4).coerceIn(0.0, 1.0).toFloat(), slidingNow,
+                slideAmt, slidingNow,
                 Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 14.dp)
             )
 

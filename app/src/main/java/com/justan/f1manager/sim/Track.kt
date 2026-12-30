@@ -439,7 +439,7 @@ object TrackCache {
 
 /** Optimal reference driver: follows the speed profile computed from grip and braking limits. */
 object ReferenceDriver {
-    private const val CORNER_GRIP_MARGIN = 0.885
+    private const val CORNER_GRIP_MARGIN = 0.835
 
     fun speedProfile(track: Track, perf: CarPerf): DoubleArray {
         val g = track.geom
