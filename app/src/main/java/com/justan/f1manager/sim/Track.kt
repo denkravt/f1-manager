@@ -500,9 +500,9 @@ object ReferenceDriver {
         val latFrac = (v * v * k / max(gripHere, 1.0)).coerceIn(0.0, 1.0)
         // progressive squeeze out of corners: respects the rear friction circle so rears don't light up
         val throttleCap = when {
-            latFrac > 0.70 -> 0.52
-            latFrac > 0.32 -> 0.52 + 0.24 * (1.0 - (latFrac - 0.32) / 0.38)
-            k > 0.0012 -> 0.76
+            latFrac > 0.68 -> 0.50
+            latFrac > 0.25 -> 0.50 + 0.28 * (1.0 - (latFrac - 0.25) / 0.43)
+            k > 0.0014 -> 0.78 + 0.16 * (1.0 - ((k - 0.0014) / 0.0040).coerceIn(0.0, 1.0))
             else -> 1.0
         }
         return if (v < target - 0.15) {

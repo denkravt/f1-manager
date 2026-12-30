@@ -1184,17 +1184,21 @@ class SimBehaviorTest {
         // Drive the flying run-up + first 650 m (through T1 -> T2 -> T3 chicane complex) using a
         // slightly conservative human-style moderate brake (~48-62%) rather than machine-perfect inputs
         var steps = 0
+        var smoothHumanInput = 0.25
         while (steps < 2200 && session.phase == HotLapSession.Phase.RUNNING &&
             (session.approaching || session.sim.s < 650.0 || session.sim.s > g.totalLen - 300.0)
         ) {
             val targetV = g.interp(prof, session.sim.s)
-            val humanInput = when {
+            val desiredInput = when {
                 session.sim.v > targetV + 3.5 -> -0.60
                 session.sim.v > targetV + 0.8 -> -0.46
-                session.sim.v < targetV - 2.0 -> 0.88
+                session.sim.v < targetV - 2.0 -> 0.85
                 else -> 0.25
             }
-            session.step(humanInput, 0.01)
+            // Smooth finger slider transition (brakes promptly, eases onto throttle progressively out of T2/T3)
+            val maxStep = if (desiredInput < smoothHumanInput) 0.12 else 0.022
+            smoothHumanInput += (desiredInput - smoothHumanInput).coerceIn(-maxStep, maxStep)
+            session.step(smoothHumanInput, 0.01)
             if (!session.approaching) {
                 maxCenterLat = maxOf(maxCenterLat, abs(session.sim.centerLateral()))
             }
@@ -1430,6 +1434,166 @@ class SimBehaviorTest {
         assertTrue(
             "clean cornering is strictly faster through the corner + exit straight than drifting/overdriving (clean=${"%.3f".format(cleanTime)}s vs drift=${"%.3f".format(driftTime)}s)",
             cleanTime < driftTime - 0.08
+        )
+    }
+
+    @Test
+    fun cornerExitRequiresProgressiveThrottleEasingRatherThanImmediateFullThrottle() {
+        val barca = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val prof = ReferenceDriver.speedProfile(barca, CarPerf.BASE)
+        val g = barca.geom
+
+        // Drive cleanly to a loaded corner exit (identical starting state for both drivers!)
+        val probe = CarSim(barca, CarPerf.BASE).apply { v = prof[0] }
+        assertTrue("reached loaded corner exit", driveToCornerExit(probe, barca))
+        val exitStartS = probe.s
+        val exitStartV = probe.v
+
+        val slammed = CarSim(barca, CarPerf.BASE).apply {
+            s = exitStartS; v = exitStartV; primeForFlyingStart()
+        }
+        val eased = CarSim(barca, CarPerf.BASE).apply {
+            s = exitStartS; v = exitStartV; primeForFlyingStart()
+        }
+
+        var slamWheelspinSteps = 0
+        var slamMaxRearChip = 0f
+        var slamMaxYaw = 0.0
+        var slamDist = 0.0
+        var easedDist = 0.0
+
+        for (step in 0 until 85) { // 0.85 s corner-exit acceleration phase
+            val tSec = step * 0.01
+            val prevSlamS = slammed.s
+            if (!slammed.pendingCrash) {
+                slammed.step(1.0, 0.01) // stabbing straight to 100% throttle out of the corner!
+                if (slammed.wheelspin) slamWheelspinSteps++
+                slamMaxRearChip = maxOf(slamMaxRearChip, slammed.tyreGrip[2], slammed.tyreGrip[3])
+                slamMaxYaw = maxOf(slamMaxYaw, abs(slammed.yaw))
+                var ds = slammed.s - prevSlamS
+                if (ds < 0) ds += g.totalLen
+                slamDist += ds
+            }
+
+            // Smoothly ease onto the throttle (52% -> 100% over ~0.75 s as lateral load unwinds)
+            val prevEaseS = eased.s
+            val progressiveThrottle = (0.52 + 0.48 * (tSec / 0.75)).coerceIn(0.52, 1.0)
+            eased.step(progressiveThrottle, 0.01)
+            var dsE = eased.s - prevEaseS
+            if (dsE < 0) dsE += g.totalLen
+            easedDist += dsE
+        }
+
+        println(
+            "corner-exit throttle slam vs progressive ease (s0=${"%.1f".format(exitStartS)}m, v0=${"%.1f".format(exitStartV * 3.6)}kph): " +
+                "slamWsSteps=$slamWheelspinSteps rearChip=${"%.2f".format(slamMaxRearChip)} slamMaxYaw=${"%.2f".format(slamMaxYaw)} " +
+                "slamV=${"%.1f".format(slammed.v * 3.6)}kph (${"%.1f".format(slamDist)}m) vs easedV=${"%.1f".format(eased.v * 3.6)}kph (${"%.1f".format(easedDist)}m)"
+        )
+        assertTrue("slamming 100% throttle right out of a corner triggers sustained rear wheelspin (steps=$slamWheelspinSteps)", slamWheelspinSteps >= 15)
+        assertTrue("rear tyre chips light up red under greedy exit wheelspin (chip=$slamMaxRearChip)", slamMaxRearChip >= 0.95f)
+        assertTrue("greedy early full throttle steps the rear out (yaw=${"%.2f".format(slamMaxYaw)})", slamMaxYaw > 0.11)
+        assertFalse("progressively easing onto the throttle does not spin", eased.spinning)
+        assertTrue(
+            "easing onto throttle exits faster than mashing 100% throttle into wheelspin (eased=${"%.1f".format(eased.v * 3.6)} vs slam=${"%.1f".format(slammed.v * 3.6)} kph)",
+            eased.v > slammed.v + 1.5 && easedDist > slamDist + 0.3
+        )
+    }
+
+    @Test
+    fun raceOvertakingAvoidsFastClosingObstaclesDraftsOnStraightsAndPositionsInsideOrOutsideForTurns() {
+        val monza = TrackCache.get(GameData.circuitById["italy"]!!)
+        val g = monza.geom
+        val basePole = monza.def.targetPoleSec
+
+        // 1. Emergency avoiding action: coming up fast (+115 kph differential, 26 m back -> TTC ~0.70 s)
+        //    on a slow car on a straight causes the player car to swerve around it instead of rear-ending it!
+        val slowRivalAi = RaceAi("stroll", List(5) { basePole + 1.2 }, dnf = false)
+        val avoidRace = HotLapSession(
+            mode = SessionMode.RACE,
+            track = monza,
+            perf = CarPerf.BASE,
+            raceOpponents = listOf(slowRivalAi),
+            gridOrder = listOf("stroll", GameData.PLAYER_ID),
+            playerGridPos = 2,
+            playerTeamId = "mercedes"
+        )
+        avoidRace.begin()
+        avoidRace.forceStart()
+        avoidRace.elapsed = 15.0
+        val sStraight = straightStart(monza, need = 140)
+        val slowRival = avoidRace.liveRivals.first()
+        slowRival.totalDist = sStraight + 26.0
+        slowRival.s = sStraight + 26.0
+        slowRival.centerLat = g.lineOffAt(sStraight + 26.0)
+        slowRival.v = 38.0 // ~137 kph slow car ahead
+        avoidRace.sim.s = sStraight
+        avoidRace.sim.lat = 0.0
+        avoidRace.sim.v = 72.0 // ~259 kph closing rapidly!
+
+        var maxAvoidSep = 0.0
+        repeat(110) {
+            // Keep rival cruising slow in the middle lane so the player must evade around it
+            slowRival.v = 38.0
+            avoidRace.step(0.85, 0.01)
+            maxAvoidSep = maxOf(maxAvoidSep, abs(avoidRace.sim.centerLateral() - slowRival.centerLat))
+        }
+        val passedCleanly = (avoidRace.laps.size * g.totalLen + avoidRace.sim.s) > slowRival.totalDist + 3.0
+        println("fast-closing avoidance: crashed=${avoidRace.crashed} passed=$passedCleanly maxLatSep=${"%.2f".format(maxAvoidSep)}m")
+        assertFalse("player takes avoiding action instead of crashing when room exists", avoidRace.crashed)
+        assertTrue("swerves cleanly >2.0 m laterally around the slow car (sep=${"%.2f".format(maxAvoidSep)}m)", maxAvoidSep > 2.0)
+        assertTrue("completes the pass past the slow car", passedCleanly)
+
+        // 2. Approaching a turn within move range (~19 m behind at matching speed): positions on the
+        //    INSIDE when the rival sets up wide on entry, or AROUND THE OUTSIDE when the rival defends the inside!
+        val corner = g.corners.first { c ->
+            val vApex = g.interp(ReferenceDriver.speedProfile(monza, CarPerf.BASE), c.apexS)
+            vApex in 24.0..52.0 && c.entryS > 120.0
+        }
+        val prof = ReferenceDriver.speedProfile(monza, CarPerf.BASE)
+        val approachS = (corner.entryS - 45.0).coerceAtLeast(10.0)
+        val insideDir = corner.dir // +1 right turn (+lat inside), -1 left turn (-lat inside)
+
+        fun testTurnPositioning(rivalDefendingInside: Boolean): Double {
+            val s = HotLapSession(
+                mode = SessionMode.RACE,
+                track = monza,
+                perf = CarPerf.BASE,
+                raceOpponents = listOf(RaceAi("norris", List(5) { basePole + 0.3 }, dnf = false)),
+                gridOrder = listOf("norris", GameData.PLAYER_ID),
+                playerGridPos = 2,
+                playerTeamId = "mercedes"
+            )
+            s.begin()
+            s.forceStart()
+            s.elapsed = 20.0
+            val r = s.liveRivals.first()
+            val vApp = g.interp(prof, approachS) * 0.88
+            val rivalLat = if (rivalDefendingInside) insideDir * 4.2 else -insideDir * 2.4
+            r.totalDist = approachS + 18.0
+            r.s = approachS + 18.0
+            r.centerLat = rivalLat
+            r.v = vApp
+            s.sim.s = approachS
+            s.sim.v = vApp
+            s.sim.lat = rivalLat - g.lineOffAt(approachS) // start directly behind the rival!
+            s.sim.primeForFlyingStart()
+            repeat(55) {
+                r.centerLat = rivalLat
+                s.step(0.35, 0.01)
+            }
+            return s.sim.centerLateral() - r.centerLat
+        }
+
+        val relWhenRivalWide = testTurnPositioning(rivalDefendingInside = false)
+        val relWhenRivalInside = testTurnPositioning(rivalDefendingInside = true)
+        println("turn overtake positioning (dir=$insideDir): vsWideEntry=${"%.2f".format(relWhenRivalWide)}m vsInsideDefense=${"%.2f".format(relWhenRivalInside)}m")
+        assertTrue(
+            "positions down the INSIDE of the turn when rival is wide on entry (rel=${"%.2f".format(relWhenRivalWide)})",
+            relWhenRivalWide * insideDir > 1.05
+        )
+        assertTrue(
+            "positions AROUND THE OUTSIDE of the turn when rival defends the inside (rel=${"%.2f".format(relWhenRivalInside)})",
+            relWhenRivalInside * (-insideDir) > 1.05
         )
     }
 }

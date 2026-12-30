@@ -63,9 +63,13 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.20.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.21.0-debug.apk`.
 
 ## Changelog
+
+- **1.21.0** — Progressive corner-exit throttle easing, reflex collision-avoidance steering & proactive inside/outside turn overtake positioning:
+  - **Must ease onto throttle out of corners**: rear traction headroom (`cleanThrottleCap`) now scales continuously across 1st–4th gear power-unit wheel torque (`0..176 kph`), actual rear lateral G load (`rearLatRatio`), and abrupt throttle-stab transients (`throttleSurge`) — requiring a progressive `~50% → 72% → 88% → 100%` squeeze as lateral load unwinds onto the exit straight. Mashing 100% throttle early lights up `LR`/`RR` red with twin rear rubber tracks, shows `W-SPIN` with rumble & tyre squeal, steps the tail out into oversteer, and cuts forward drive efficiency (`up to -58%` spin loss + slide scrub) so progressive easing exits corners faster.
+  - **Smart race overtaking & reflex avoiding action**: during races, the player car now sits directly behind the car ahead **only** when drafting on straights (`14..52 m` back with safe closing speed) or when too far behind to make a move; when closing rapidly on a slower/braking car (`TTC < 1.55 s`), it automatically takes decisive avoiding action (`evasiveUrgency`) into the clearest open lane on the asphalt; and within `≤28 m` approaching or through a turn, it proactively positions onto the open **inside dive line** or **around-the-outside arc** so an overtake is always set up cleanly. 48 JVM unit tests pass.
 
 - **1.20.0** — Real-F1 slipstream following & max 2-wide overtaking, physical car-to-car collisions/crashes, and realistic corner-slide speed loss:
   - **Single-file trains & max 2-wide overtaking (no stacked or 4-wide cars)**: rival cars now step in front-to-back race order with smooth Intelligent Driver Model (IDM) longitudinal spacing (`~2+ m` nose-to-diffuser gap) and lane-occupancy checks (`hasTwoWideAhead` + `isPassingLaneClear`, `2.65 m` parallel passing offset); cars queue realistically in slipstream trains behind 2-wide battles rather than pulling 3- or 4-wide into corners, player race auto-steer pulls cleanly out of the tow (`<15.5 m`) into open passing lanes, and floating driver code pills stack without overlapping.

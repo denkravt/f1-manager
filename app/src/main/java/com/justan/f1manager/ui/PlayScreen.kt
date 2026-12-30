@@ -840,7 +840,8 @@ fun PlayScreen(
                 timeSec += dt.toFloat()
                 val kerbAudio = onKerb(geom, viewS, viewLat)
                 val lockRumble = max(if (sim.locked) 0.75f else 0f, (sim.frontLockFrac.toFloat() * 0.45f + sim.rearLockFrac.toFloat() * 0.40f))
-                val shakeTarget = lockRumble + sim.contactRumble + (if (sim.offTrack) 0.65f else 0f) + (if (kerbAudio) 0.32f else 0f)
+                val wsRumble = if (sim.wheelspin) 0.24f else 0f
+                val shakeTarget = lockRumble + wsRumble + sim.contactRumble + (if (sim.offTrack) 0.65f else 0f) + (if (kerbAudio) 0.32f else 0f)
                 shakeAmp += (shakeTarget - shakeAmp) * (1f - kotlin.math.exp(-dt.toFloat() * 10f))
                 val pitchTarget = (-sim.accelValue.toFloat() * 0.26f).coerceIn(-6f, 10f)
                 gPitchDp += (pitchTarget - gPitchDp) * (1f - kotlin.math.exp(-dt.toFloat() * 7f))
@@ -858,7 +859,7 @@ fun PlayScreen(
                 audio.kerb = kerbAudio
                 val underSqueal = max(
                     ((sim.frontSlipRatio - 0.96) * 0.85).coerceIn(0.0, 1.0),
-                    max(sim.frontLockFrac, sim.rearLockFrac) * 0.92
+                    max(max(sim.frontLockFrac, sim.rearLockFrac) * 0.92, if (sim.wheelspin) 0.56 else 0.0)
                 )
                 audio.slide = max(max(abs(atan2(sim.latVel, max(viewV, 15.0))) * 2.5, abs(sim.yaw) * 0.9), underSqueal).toFloat().coerceIn(0f, 1f)
                 audio.running = !dialogPaused && session.phase == HotLapSession.Phase.RUNNING &&
@@ -2226,8 +2227,8 @@ private fun DriverCard(
             when {
                 inputValue < -0.03f -> Text("BRK ${pct}%", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudRed, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
                 sim.spinning -> Text("SPIN!", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudRed, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
-                sim.wheelspin && (abs(sim.yaw) > 0.08 || (speedV < 24 && inputValue > 0.85)) ->
-                    Text("SPIN", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudAmber, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
+                sim.wheelspin ->
+                    Text("W-SPIN", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudAmber, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
                 sliding && slideAmt > 0.18f -> Text("SLIDE", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudAmber, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
                 inputValue > 0.03f -> Text("PWR ${pct}%", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudGreen, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
                 else -> Text("COAST", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudSoft, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
