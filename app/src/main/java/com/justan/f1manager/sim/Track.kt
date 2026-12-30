@@ -139,7 +139,7 @@ class TrackGeometry(val def: Circuit) {
         val rawCurv = DoubleArray(n) { i ->
             angleDiff(heading[(i + 1) % n], heading[(i - 1 + n) % n]) / (2 * ds)
         }
-        curv = smooth(rawCurv, 6)
+        curv = smooth(rawCurv, 5)
         // 6. outside-apex-outside racing line: sets up wide on corner approach/exit and clips the
         //    inside apex, while keeping surveyed corner radii intact and ~4.2 m of track-limits margin
         val rawApex = smooth(DoubleArray(n) { i -> (curv[i] * 580.0).coerceIn(-3.3, 3.3) }, 26)
@@ -164,7 +164,7 @@ class TrackGeometry(val def: Circuit) {
             val b = (i + 1) % n
             angleDiff(lineHeading[b], lineHeading[a]) / (2 * ds)
         }
-        lineCurv = smooth(rawLineCurv, 4)
+        lineCurv = smooth(rawLineCurv, 3)
         corners = buildCorners()
     }
 
@@ -291,8 +291,13 @@ class TrackGeometry(val def: Circuit) {
     fun lineCurvAt(s: Double): Double = interp(lineCurv, s)
     fun lineOffAt(s: Double): Double = interp(lineOff, s)
     fun headingAt(s: Double): Double {
-        val i = idxAt(s)
-        return heading[i]
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        val f = ss / ds
+        val i = f.toInt().coerceIn(0, n - 1)
+        val j = (i + 1) % n
+        val t = f - i
+        return heading[i] + angleDiff(heading[j], heading[i]) * t
     }
 
     /** Direction of travel along the racing line (world heading, clockwise-positive). */
@@ -385,7 +390,7 @@ object TrackCache {
         val geom = TrackGeometry(circuit)
         // 1. Sub-millisecond analytical speed-profile seed narrows gripScale bracket by ~10x
         var alo = 0.12
-        var ahi = 4.50
+        var ahi = 6.50
         repeat(18) {
             val amid = 0.5 * (alo + ahi)
             val tEst = ReferenceDriver.flyingProfileTime(Track(geom, amid), CarPerf.BASE)
@@ -395,12 +400,12 @@ object TrackCache {
 
         // 2. Tight full-physics bracket + 9 bisections (hits targetPoleSec to <0.02 s in half the steps)
         var lo = (gSeed * 0.88).coerceAtLeast(0.12)
-        var hi = (gSeed * 1.32).coerceAtMost(4.50)
+        var hi = (gSeed * 1.32).coerceAtMost(6.50)
         var lapHi = ReferenceDriver.flyingLapTime(Track(geom, hi), CarPerf.BASE)
         var expand = 0
-        while ((lapHi < 0 || lapHi > circuit.targetPoleSec) && hi < 4.49 && expand < 4) {
+        while ((lapHi < 0 || lapHi > circuit.targetPoleSec) && hi < 6.49 && expand < 4) {
             lo = hi
-            hi = (hi * 1.45).coerceAtMost(4.50)
+            hi = (hi * 1.45).coerceAtMost(6.50)
             lapHi = ReferenceDriver.flyingLapTime(Track(geom, hi), CarPerf.BASE)
             expand++
         }
@@ -485,9 +490,9 @@ object ReferenceDriver {
         val latFrac = (v * v * k / max(gripHere, 1.0)).coerceIn(0.0, 1.0)
         // progressive squeeze out of corners: respects the rear friction circle so rears don't light up
         val throttleCap = when {
-            latFrac > 0.72 -> 0.56
-            latFrac > 0.35 -> 0.56 + 0.24 * (1.0 - (latFrac - 0.35) / 0.37)
-            k > 0.0012 -> 0.80
+            latFrac > 0.70 -> 0.52
+            latFrac > 0.32 -> 0.52 + 0.24 * (1.0 - (latFrac - 0.32) / 0.38)
+            k > 0.0012 -> 0.76
             else -> 1.0
         }
         return if (v < target - 0.15) {

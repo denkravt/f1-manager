@@ -725,5 +725,218 @@ class SimBehaviorTest {
             "rival pulls into parallel lane during wheel-to-wheel overtake (lat diff=${abs(leaderDuringPass.centerLat - g.lineOffAt(leader.s))})",
             abs(leaderDuringPass.centerLat - g.lineOffAt(leader.s)) >= 1.8
         )
+
+        // Verify 120 Hz fixed-step interpolation on live rivals produces silky-smooth relative motion with ZERO back-and-forth jitter
+        val liveRace = HotLapSession(
+            mode = SessionMode.RACE,
+            track = track,
+            perf = CarPerf.BASE,
+            raceOpponents = raceOpp,
+            gridOrder = grid,
+            playerGridPos = pGrid,
+            playerTeamId = "mclaren"
+        )
+        liveRace.begin()
+        liveRace.forceStart()
+        // Advance 25 seconds into Lap 1 at FIXED_DT = 0.01 (exact PlayScreen physics rate) so the 22-car pack is at high speed
+        val prof = ReferenceDriver.speedProfile(track, CarPerf.BASE)
+        val fixedDt = 0.01
+        var prevPlayerDist = 0.0
+        repeat(2500) {
+            prevPlayerDist = liveRace.laps.size * g.totalLen + liveRace.sim.s
+            liveRace.step(ReferenceDriver.control(track, prof, liveRace.sim.s, liveRace.sim.v), fixedDt)
+        }
+
+        var acc = 0.0
+        val frameDt = 1.0 / 120.0 // 120 Hz display vs 100 Hz FIXED_DT (classic beat-frequency stress test!)
+        val targetId = raceOpp.first { !it.dnf }.driverId
+        var lastRivalDist = Double.NaN
+        var lastRelGap = Double.NaN
+        var lastGapVel = Double.NaN
+        repeat(180) {
+            acc += frameDt
+            while (acc >= fixedDt) {
+                prevPlayerDist = liveRace.laps.size * g.totalLen + liveRace.sim.s
+                liveRace.step(ReferenceDriver.control(track, prof, liveRace.sim.s, liveRace.sim.v), fixedDt)
+                acc -= fixedDt
+            }
+            val alpha = (acc / fixedDt).coerceIn(0.0, 1.0)
+            val currPlayerDist = liveRace.laps.size * g.totalLen + liveRace.sim.s
+            val viewPlayerDist = prevPlayerDist + (currPlayerDist - prevPlayerDist) * alpha
+            val poses = liveRace.interpolatedRivalPoses(alpha)
+            val rp = poses.first { it.driverId == targetId }
+            val relGap = rp.totalDist - viewPlayerDist
+            if (!lastRivalDist.isNaN()) {
+                val dRival = rp.totalDist - lastRivalDist
+                assertTrue("rival moves strictly forward every 120 Hz frame (dRival=$dRival)", dRival > 0.05)
+                val gapVel = relGap - lastRelGap
+                if (!lastGapVel.isNaN()) {
+                    assertTrue(
+                        "relative gap has zero frame-to-frame back-and-forth jitter (jerk=${abs(gapVel - lastGapVel)})",
+                        abs(gapVel - lastGapVel) < 0.02
+                    )
+                }
+                lastGapVel = gapVel
+            }
+            lastRivalDist = rp.totalDist
+            lastRelGap = relGap
+        }
+    }
+
+    @Test
+    fun bidirectionalSlipstreamPreventsLeaderPullingAwayAndBoostsTrailingTopSpeed() {
+        val circuit = GameData.circuitById["italy"]!!
+        val track = TrackCache.get(circuit)
+        val totalLen = track.geom.totalLen
+
+        // 1. Player leading in clean air vs identical-perf Rival 22 m behind in the player's slipstream:
+        //    the trailing rival must accelerate FASTER and close the gap down Monza's main straight!
+        val rivalAi = RaceAi("verstappen", List(5) { circuit.targetPoleSec }, dnf = false)
+        val leadSession = HotLapSession(
+            mode = SessionMode.RACE,
+            track = track,
+            perf = CarPerf.BASE,
+            raceOpponents = listOf(rivalAi),
+            gridOrder = listOf(GameData.PLAYER_ID, "verstappen"),
+            playerGridPos = 1,
+            playerTeamId = "mercedes"
+        )
+        leadSession.begin()
+        leadSession.forceStart()
+        leadSession.elapsed = 85.0
+        leadSession.laps.add(com.justan.f1manager.sim.LapRecord(80.0, 80.0, 0.0, 345.0, 0, 0))
+        val rival = leadSession.liveRivals.first()
+        leadSession.sim.s = 52.0
+        leadSession.sim.v = 84.0 // ~302 kph
+        leadSession.sim.lat = 0.0
+        rival.totalDist = totalLen + 30.0
+        rival.s = 30.0
+        rival.v = 84.0 // identical ~302 kph
+        rival.centerLat = track.geom.lineOffAt(30.0)
+
+        val initialGap = (totalLen + leadSession.sim.s) - rival.totalDist
+        repeat(200) { leadSession.step(1.0, 0.01) } // 2.0 seconds flat-out down Monza's 580 m main straight
+        val finalGap = (leadSession.laps.size * totalLen + leadSession.sim.s) - rival.totalDist
+
+        println("slipstream chase: leaderV=${"%.1f".format(leadSession.sim.v * 3.6)}kph trailerV=${"%.1f".format(rival.v * 3.6)}kph gap ${"%.2f".format(initialGap)}m -> ${"%.2f".format(finalGap)}m")
+        assertTrue("leader in clean air has zero slipstream", leadSession.sim.slipstream < 0.01)
+        assertTrue("trailing rival reaches higher straight-line speed than clean-air leader (${rival.v * 3.6} vs ${leadSession.sim.v * 3.6})", rival.v > leadSession.sim.v + 1.5)
+        assertTrue("leader cannot pull away — trailing rival closes the gap ($initialGap -> $finalGap)", finalGap < initialGap - 2.5)
+
+        // 2. Reverse roles on Monza's main straight (Lap 2, 400+ m of straight ahead): Rival leading
+        //    in clean air at 340 kph, Player 24 m behind in rival's slipstream -> Player pulls past 352+ kph!
+        val chaseSession = HotLapSession(
+            mode = SessionMode.RACE,
+            track = track,
+            perf = CarPerf.BASE,
+            raceOpponents = listOf(rivalAi),
+            gridOrder = listOf("verstappen", GameData.PLAYER_ID),
+            playerGridPos = 2,
+            playerTeamId = "mercedes"
+        )
+        chaseSession.begin()
+        chaseSession.forceStart()
+        chaseSession.elapsed = 85.0
+        chaseSession.laps.add(com.justan.f1manager.sim.LapRecord(80.0, 80.0, 0.0, 345.0, 0, 0))
+        val leadRival = chaseSession.liveRivals.first()
+        leadRival.totalDist = totalLen + 54.0
+        leadRival.s = 54.0
+        leadRival.v = 94.5
+        leadRival.centerLat = track.geom.lineOffAt(54.0)
+        chaseSession.sim.s = 30.0
+        chaseSession.sim.v = 94.5
+        chaseSession.sim.lat = 0.0
+
+        repeat(200) { chaseSession.step(1.0, 0.01) }
+        println("player towing: slipstream=${"%.2f".format(chaseSession.sim.slipstream)} playerV=${"%.1f".format(chaseSession.sim.v * 3.6)}kph cleanTop=${"%.1f".format(CarPerf.BASE.topSpeed * 3.6)}kph")
+        assertTrue("player drafting rival exceeds clean-air top speed (${chaseSession.sim.v * 3.6} kph)", chaseSession.sim.v > CarPerf.BASE.topSpeed + 1.8)
+    }
+
+    @Test
+    fun cornerPrecisionRequiresModulationAndLineRejoinGlidesGradually() {
+        val barca = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val prof = ReferenceDriver.speedProfile(barca, CarPerf.BASE)
+        val g = barca.geom
+
+        // 1. Medium and fast corners require real lifting / braking instead of flat-out 345 kph everywhere
+        var cornerSamples = 0
+        var modulatedSamples = 0
+        for (i in 0 until g.n) {
+            if (abs(g.curv[i]) > 0.0045) {
+                cornerSamples++
+                if (prof[i] < CarPerf.BASE.topSpeed - 4.0) modulatedSamples++
+            }
+        }
+        val modulatedFrac = modulatedSamples.toDouble() / maxOf(cornerSamples, 1)
+        assertTrue(
+            "most corners require lifting/braking below top speed (frac=${"%.2f".format(modulatedFrac)})",
+            modulatedFrac > 0.80
+        )
+
+        // 2. Pinning 100% throttle into a corner washes wide / breaks traction vs modulated reference control
+        val corner = g.corners.first { c ->
+            val apexSpeed = g.interp(prof, c.apexS)
+            apexSpeed in 32.0..68.0
+        }
+        val startS = ((corner.entryS - 55.0) % g.totalLen + g.totalLen) % g.totalLen
+        val startV = g.interp(prof, startS)
+
+        val modulated = CarSim(barca, CarPerf.BASE).apply {
+            s = startS; v = startV; primeForFlyingStart()
+        }
+        val pinned = CarSim(barca, CarPerf.BASE).apply {
+            s = startS; v = startV; primeForFlyingStart()
+        }
+        var maxModLat = 0.0
+        var maxPinnedLat = 0.0
+        var pinnedLostControl = false
+        repeat(220) {
+            modulated.step(ReferenceDriver.control(barca, prof, modulated.s, modulated.v), 0.01)
+            maxModLat = maxOf(maxModLat, abs(modulated.lat))
+            if (!pinned.pendingCrash) {
+                pinned.step(1.0, 0.01)
+                maxPinnedLat = maxOf(maxPinnedLat, abs(pinned.lat))
+                if (pinned.offTrack || pinned.spinning || pinned.pendingCrash) pinnedLostControl = true
+            }
+        }
+        assertTrue(
+            "modulated throttle holds the racing line cleanly (maxModLat=${"%.2f".format(maxModLat)})",
+            maxModLat < 1.25
+        )
+        assertTrue(
+            "pinning 100% throttle into a corner washes wide or loses grip (pinnedLat=${"%.2f".format(maxPinnedLat)} vs modLat=${"%.2f".format(maxModLat)})",
+            pinnedLostControl || maxPinnedLat > maxModLat + 1.2
+        )
+
+        // 3. Running 3.0 m wide off the racing line merges back gradually over ~90-140 m at a shallow angle
+        val monza = TrackCache.get(GameData.circuitById["italy"]!!)
+        val s0 = straightStart(monza, need = 150)
+        val rejoin = CarSim(monza, CarPerf.BASE).apply {
+            s = s0
+            v = 50.0 // 180 kph corner-exit speed
+            lat = 3.0
+            gamma = 0.0
+        }
+        var distTravelled = 0.0
+        var latAt35m = Double.NaN
+        var maxMergeAngle = 0.0
+        var minLat = 3.0
+        while (distTravelled < 145.0 && !rejoin.pendingCrash) {
+            val prevS = rejoin.s
+            rejoin.step(0.60, 0.01)
+            var ds = rejoin.s - prevS
+            if (ds < 0) ds += monza.geom.totalLen
+            distTravelled += ds
+            maxMergeAngle = maxOf(maxMergeAngle, abs(rejoin.gamma))
+            minLat = minOf(minLat, rejoin.lat)
+            if (latAt35m.isNaN() && distTravelled >= 35.0) {
+                latAt35m = rejoin.lat
+            }
+        }
+        println("line rejoin: lat@35m=${"%.2f".format(latAt35m)}m finalLat@145m=${"%.2f".format(rejoin.lat)}m maxMergeDeg=${"%.2f".format(Math.toDegrees(maxMergeAngle))}")
+        assertTrue("does not snap back onto line within 35 m (lat@35m=${"%.2f".format(latAt35m)})", latAt35m > 1.15)
+        assertTrue("rejoin merge angle stays shallow and smooth (maxDeg=${"%.2f".format(Math.toDegrees(maxMergeAngle))})", maxMergeAngle < 0.095)
+        assertTrue("smoothly rejoins racing line by ~145 m (finalLat=${"%.2f".format(rejoin.lat)})", abs(rejoin.lat) < 0.45)
+        assertTrue("critically damped rejoin does not overshoot past the line (minLat=${"%.2f".format(minLat)})", minLat > -0.15)
     }
 }

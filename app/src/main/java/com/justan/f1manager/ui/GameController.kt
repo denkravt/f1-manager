@@ -83,7 +83,8 @@ data class SessionResultData(
     val headline: String,
     val subline: String,
     val liveImproved: Boolean = false,
-    val racePenalty: Double = 0.0
+    val racePenalty: Double = 0.0,
+    val crashCostM: Double = 0.0
 )
 
 class GameController(private val save: GameStore) {
@@ -283,6 +284,7 @@ class GameController(private val save: GameStore) {
         var headline = ""
         var subline = ""
         var liveImproved = false
+        var crashCostM = 0.0
 
         when (spec.mode) {
             SessionMode.PRACTICE -> {
@@ -305,6 +307,7 @@ class GameController(private val save: GameStore) {
                     state.practiceLapsDone = session.laps.size
                     state.practiceBest = best
                     state.devPoints += devPts
+                    crashCostM = CareerSim.applyCrashRepairs(state, spec.roundIdx, spec.mode, session.crashDamageCostM)
                     persistCareer()
                 } else if (spec.live && best > 0) {
                     liveImproved = updateLiveBest(spec.roundIdx) { old ->
@@ -337,6 +340,7 @@ class GameController(private val save: GameStore) {
                     state.grid.clear()
                     state.grid.addAll(cls.map { it.driverId })
                     state.devPoints += devPts
+                    crashCostM = CareerSim.applyCrashRepairs(state, spec.roundIdx, spec.mode, session.crashDamageCostM)
                     persistCareer()
                 } else if (spec.live && best > 0) {
                     liveImproved = updateLiveBest(spec.roundIdx) { old ->
@@ -352,7 +356,8 @@ class GameController(private val save: GameStore) {
 
             SessionMode.RACE -> {
                 val penalties = session.racePenaltySec
-                val outcomes = CareerSim.raceClassification(spec.raceOpponents, session.laps.map { it.time }, session.crashed, penalties)
+                val raceField = session.resolvedRaceOpponents(spec.raceOpponents)
+                val outcomes = CareerSim.raceClassification(raceField, session.laps.map { it.time }, session.crashed, penalties)
                 val pIdx = outcomes.indexOfFirst { it.driverId == GameData.PLAYER_ID }
                 playerPos = pIdx + 1
                 val pOut = outcomes[pIdx]
@@ -402,6 +407,7 @@ class GameController(private val save: GameStore) {
 
                 if (state != null && !spec.live) {
                     state.devPoints += session.laps.size
+                    crashCostM = CareerSim.applyCrashRepairs(state, spec.roundIdx, spec.mode, session.crashDamageCostM)
                     val record = RoundRecord(
                         round = spec.roundIdx,
                         winnerId = outcomes.first().driverId,
@@ -447,7 +453,8 @@ class GameController(private val save: GameStore) {
             offTracks = session.totalOffTracks, lockups = session.totalLockups, totalTime = totalTime,
             laps = session.laps.toList(), fastestId = fastestId, headline = headline, subline = subline,
             liveImproved = liveImproved,
-            racePenalty = if (spec.mode == SessionMode.RACE) session.racePenaltySec else 0.0
+            racePenalty = if (spec.mode == SessionMode.RACE) session.racePenaltySec else 0.0,
+            crashCostM = crashCostM
         )
         screen = Screen.Result(data, spec)
     }

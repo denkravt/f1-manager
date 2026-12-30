@@ -208,7 +208,9 @@ class GameFlowTest {
         assertTrue(state.results.first().dnf)
         assertEquals(0, state.driverPoints[GameData.PLAYER_ID])
         assertEquals(4, state.devPoints) // quali: 3 laps, race: 1 lap before crashing
-        assertEquals(7.2, state.costCapSpent, 1e-9)
+        assertTrue("crash repair bill charged to cost cap (${res.data.crashCostM})", res.data.crashCostM in 0.45..1.70)
+        assertEquals(res.data.crashCostM, state.crashDamageSpent, 1e-9)
+        assertEquals("7.2M race ops + crash repair bill under FIA cost cap", 7.2 + res.data.crashCostM, state.costCapSpent, 1e-9)
         assertEquals(101, state.driverPoints.values.sum())
     }
 

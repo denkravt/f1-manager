@@ -87,11 +87,17 @@ fun ResultScreen(c: GameController, data: SessionResultData, spec: SessionSpec) 
                 StatChip("Best lap", if (data.bestLap > 0) HotLapSession.formatLap(data.bestLap) else "—")
                 StatChip("Off-tracks", "${data.offTracks}", valueColor = if (data.offTracks >= 3) Wine else Ink)
                 StatChip("Lock-ups", "${data.lockups}")
+                if (!data.live && data.crashCostM > 0.0) {
+                    StatChip("Crash repairs", "−\$%.2fM".format(data.crashCostM), valueColor = Wine)
+                }
             }
-            if (data.crashed) {
+            if (data.crashed || data.crashCostM > 0.0) {
                 VSpace(10.dp)
+                val dmgNote = if (!data.live && data.crashCostM > 0.0) " · −\$%.2fM cost-cap repairs".format(data.crashCostM) else ""
                 Tag(
-                    if (data.mode == SessionMode.RACE) "Crashed out — DNF" else "Crashed — session ended early",
+                    (if (data.mode == SessionMode.RACE && data.crashed) "Crashed out — DNF"
+                    else if (data.crashed) "Crashed — session ended early"
+                    else "Crash damage repaired") + dmgNote,
                     color = Wine
                 )
             }

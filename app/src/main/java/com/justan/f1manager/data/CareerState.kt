@@ -33,6 +33,7 @@ class CareerState(
     var round: Int = 0,
     var devPoints: Int = 0,
     var costCapSpent: Double = 0.0,
+    var crashDamageSpent: Double = 0.0,
     var logisticsSpent: Double = 0.0,
     val upgrades: MutableList<String> = mutableListOf(),
     val driverPoints: MutableMap<String, Int> = mutableMapOf(),
@@ -77,6 +78,7 @@ class CareerState(
         o.put("round", round)
         o.put("devPoints", devPoints)
         o.put("costCapSpent", costCapSpent)
+        o.put("crashDamageSpent", crashDamageSpent)
         o.put("logisticsSpent", logisticsSpent)
         o.put("fatigue", fatigue)
         o.put("practiceDone", practiceDone)
@@ -126,6 +128,7 @@ class CareerState(
             s.round = o.optInt("round", 0)
             s.devPoints = o.optInt("devPoints", 0)
             s.costCapSpent = o.optDouble("costCapSpent", 0.0)
+            s.crashDamageSpent = o.optDouble("crashDamageSpent", 0.0)
             s.logisticsSpent = o.optDouble("logisticsSpent", 0.0)
             s.fatigue = o.optInt("fatigue", 0)
             s.practiceDone = o.optBoolean("practiceDone", false)

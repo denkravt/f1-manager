@@ -242,7 +242,7 @@ object CareerSim {
     fun gridSlotLongOffset(playerGridPos: Int, slotGridPos: Int): Double =
         (playerGridPos - slotGridPos) * 8.0
 
-    private fun sAtCumTime(geom: TrackGeometry, cumArr: DoubleArray, tau: Double): Double {
+    private fun sAtCumTime(geom: TrackGeometry, cumArr: DoubleArray, tau: Double, standingStart: Boolean): Double {
         val n = geom.n
         val clamped = tau.coerceIn(0.0, 1.0)
         val targetT = clamped * cumArr[n]
@@ -253,8 +253,39 @@ object CareerSim {
             if (cumArr[mid] <= targetT) lo = mid else hi = mid
         }
         val dtSeg = (cumArr[lo + 1] - cumArr[lo]).coerceAtLeast(1e-6)
-        val f = ((targetT - cumArr[lo]) / dtSeg).coerceIn(0.0, 1.0)
-        return ((lo + f) * geom.ds).coerceIn(0.0, geom.totalLen)
+        val u = ((targetT - cumArr[lo]) / dtSeg).coerceIn(0.0, 1.0)
+
+        // C1-continuous monotonic cubic Hermite spline (with v(0)=0 on standing start) so ds/dt is
+        // completely smooth across all 1,400 track samples without piecewise-linear speed steps.
+        val ds = geom.ds
+        fun nodeSpeed(k: Int): Double = when {
+            k <= 0 -> if (standingStart) 0.0 else {
+                val dtWrap = (cumArr[1] - cumArr[0]) + (cumArr[n] - cumArr[n - 1])
+                2.0 * ds / dtWrap.coerceAtLeast(1e-6)
+            }
+            k >= n -> if (standingStart) {
+                ds / (cumArr[n] - cumArr[n - 1]).coerceAtLeast(1e-6)
+            } else {
+                val dtWrap = (cumArr[1] - cumArr[0]) + (cumArr[n] - cumArr[n - 1])
+                2.0 * ds / dtWrap.coerceAtLeast(1e-6)
+            }
+            else -> {
+                val dtTwo = (cumArr[k] - cumArr[k - 1]) + (cumArr[k + 1] - cumArr[k])
+                2.0 * ds / dtTwo.coerceAtLeast(1e-6)
+            }
+        }
+        var m0 = (nodeSpeed(lo) * dtSeg / ds).coerceIn(0.0, 3.0)
+        var m1 = (nodeSpeed(lo + 1) * dtSeg / ds).coerceIn(0.0, 3.0)
+        val mag2 = m0 * m0 + m1 * m1
+        if (mag2 > 9.0) {
+            val scale = 3.0 / sqrt(mag2)
+            m0 *= scale
+            m1 *= scale
+        }
+        val u2 = u * u
+        val u3 = u2 * u
+        val frac = ((u3 - 2.0 * u2 + u) * m0 + (-2.0 * u3 + 3.0 * u2) + (u3 - u2) * m1).coerceIn(0.0, 1.0)
+        return ((lo + frac) * ds).coerceIn(0.0, geom.totalLen)
     }
 
     /**
@@ -338,11 +369,11 @@ object CareerSim {
                     if (t < tAcc + lapDur) {
                         val tau = (t - tAcc) / lapDur
                         if (lap == 0) {
-                            val s0 = sAtCumTime(geom, refStand, tau)
+                            val s0 = sAtCumTime(geom, refStand, tau, standingStart = true)
                             val u = (s0 / totalLen).coerceIn(0.0, 1.0)
                             rawDist = s0 + gridLongOff * (1.0 - u)
                         } else {
-                            rawDist = lap * totalLen + sAtCumTime(geom, refFly, tau)
+                            rawDist = lap * totalLen + sAtCumTime(geom, refFly, tau, standingStart = false)
                         }
                         placed = true
                         break
@@ -353,7 +384,7 @@ object CareerSim {
                     finished = !ai.dnf
                     val coolDur = ((ai.lapTimes.lastOrNull() ?: fallbackLap) * 1.22).coerceAtLeast(30.0)
                     val coolTau = ((t - tAcc) / coolDur).coerceIn(0.0, 0.96)
-                    rawDist = totalLaps * totalLen + sAtCumTime(geom, refFly, coolTau)
+                    rawDist = totalLaps * totalLen + sAtCumTime(geom, refFly, coolTau, standingStart = false)
                 }
             }
 
@@ -391,47 +422,57 @@ object CareerSim {
             )
         }
 
-        // Rival-vs-rival pack spacing after launch so cars battling closely go two-wide
+        // Symmetric, order-invariant rival-vs-rival two-wide spacing (no sudden side swap when passing)
+        val maxAsphaltLat = geom.halfWidth - 1.10
+        val pairOffsets = DoubleArray(rawList.size)
         if (t > 0.4) {
-            val activeOrder = rawList.filter { !it.retired }.sortedByDescending { it.totalDist }
-            for (idx in 1 until activeOrder.size) {
-                val ahead = activeOrder[idx - 1]
-                val curr = activeOrder[idx]
-                val longGap = ahead.totalDist - curr.totalDist
-                if (longGap < 9.5 && (curr.totalDist - curr.gridLongOff) > 22.0) {
-                    val latDiff = abs(curr.baseLat - ahead.baseLat)
-                    if (latDiff < 1.85) {
-                        val env = ((9.5 - longGap) / 9.5).coerceIn(0.0, 1.0)
-                        val side = if (ahead.baseLat > 0.4) -1.0 else if (ahead.baseLat < -0.4) 1.0 else (if (curr.rGrid % 2 == 1) -1.0 else 1.0)
-                        curr.baseLat = (curr.baseLat + side * (2.1 - latDiff) * env)
-                            .coerceIn(-(geom.halfWidth - 1.15), geom.halfWidth - 1.15)
+            for (i in rawList.indices) {
+                val a = rawList[i]
+                if (a.retired || (a.totalDist - a.gridLongOff) <= 22.0) continue
+                for (j in i + 1 until rawList.size) {
+                    val b = rawList[j]
+                    if (b.retired || (b.totalDist - b.gridLongOff) <= 22.0) continue
+                    val gap = abs(a.totalDist - b.totalDist)
+                    if (gap < 11.0) {
+                        val latGap = abs(a.baseLat - b.baseLat)
+                        if (latGap < 2.0) {
+                            val env = 0.5 * (1.0 + cos(Math.PI * (gap / 11.0))) * ((2.0 - latGap) / 2.0)
+                            // Fixed side assignment by grid slot so overtaking never flips signs at gap = 0
+                            val dirA = if (a.rGrid < b.rGrid) -1.0 else 1.0
+                            val shift = 1.05 * env
+                            pairOffsets[i] += dirA * shift
+                            pairOffsets[j] -= dirA * shift
+                        }
                     }
                 }
             }
         }
 
-        // Rival-vs-player wheel-to-wheel passing corridor so overtakes go cleanly side by side
-        val maxAsphaltLat = geom.halfWidth - 1.10
+        // Branch-free rival-vs-player wheel-to-wheel passing corridor (continuous across all lateral positions)
         val out = ArrayList<RivalTrackPose>(rawList.size)
-        for (r in rawList) {
-            var cLat = r.baseLat
+        for (idx in rawList.indices) {
+            val r = rawList[idx]
+            var cLat = r.baseLat + pairOffsets[idx].coerceIn(-2.2, 2.2)
             val travel = (r.totalDist - r.gridLongOff).coerceAtLeast(0.0)
             if (!r.retired && travel > 12.0) {
                 var dPlayer = (r.sTrack - playerS) % totalLen
                 if (dPlayer > totalLen * 0.5) dPlayer -= totalLen
                 if (dPlayer <= -totalLen * 0.5) dPlayer += totalLen
-                if (abs(dPlayer) < 16.0) {
-                    val env = 0.5 * (1.0 + cos(Math.PI * (dPlayer / 16.0)))
-                    if (abs(cLat - playerCenterLat) < 2.50) {
-                        val dir = when {
-                            playerCenterLat > 1.15 -> -1.0
-                            playerCenterLat < -1.15 -> 1.0
-                            r.gridSideLat < 0.0 -> -1.0
-                            else -> 1.0
-                        }
-                        val targetLat = (playerCenterLat + dir * 2.55).coerceIn(-maxAsphaltLat, maxAsphaltLat)
-                        cLat += (targetLat - cLat) * env
+                if (abs(dPlayer) < 18.0) {
+                    val env = 0.5 * (1.0 + cos(Math.PI * (dPlayer / 18.0)))
+                    val leftTarget = (playerCenterLat - 2.55).coerceAtLeast(-maxAsphaltLat)
+                    val rightTarget = (playerCenterLat + 2.55).coerceAtMost(maxAsphaltLat)
+                    val useRight = when {
+                        playerCenterLat > 1.25 -> false
+                        playerCenterLat < -1.25 -> true
+                        abs(cLat - playerCenterLat) > 0.35 -> cLat > playerCenterLat
+                        else -> r.gridSideLat > 0.0
                     }
+                    val avoidLat = if (useRight) rightTarget else leftTarget
+                    val sep = abs(cLat - playerCenterLat)
+                    val needAvoid = ((2.65 - sep) / 1.45).coerceIn(0.0, 1.0)
+                    val blend = env * needAvoid
+                    cLat += (avoidLat - cLat) * blend
                 }
                 cLat = cLat.coerceIn(-maxAsphaltLat, maxAsphaltLat)
             }
@@ -575,6 +616,29 @@ object CareerSim {
         )
     }
 
+    // ------------------------------------------------------------- crash repairs (FIA cost cap)
+    /**
+     * Charges chassis / aero / suspension crash repair parts to the FIA $215M operational cost cap,
+     * directly reducing [CareerState.devBudgetAvailable] for car upgrades (capped at remaining dev
+     * room so the team patches with old-spec spares rather than breaching mandatory race ops budget).
+     */
+    fun applyCrashRepairs(state: CareerState, roundIdx: Int, mode: SessionMode, rawBillM: Double): Double {
+        if (rawBillM <= 0.0) return 0.0
+        val available = state.devBudgetAvailable().coerceAtLeast(0.0)
+        val charged = min(rawBillM, available)
+        if (charged <= 1e-6) return 0.0
+        state.costCapSpent += charged
+        state.crashDamageSpent += charged
+        val sessionName = when (mode) {
+            SessionMode.PRACTICE -> "practice"
+            SessionMode.QUALIFYING -> "qualifying"
+            SessionMode.RACE -> "race"
+        }
+        state.news.add(0, "Round ${roundIdx + 1}: \$${"%.2f".format(charged)}M in $sessionName crash repairs charged to the cost cap.")
+        while (state.news.size > 30) state.news.removeAt(state.news.size - 1)
+        return charged
+    }
+
     // ------------------------------------------------------------- round completion
     fun finishRaceRound(state: CareerState, record: RoundRecord) {
         state.results.add(record)
@@ -617,6 +681,7 @@ object CareerSim {
         state.round = 0
         state.devPoints = 0
         state.costCapSpent = 0.0
+        state.crashDamageSpent = 0.0
         state.logisticsSpent = 0.0
         state.upgrades.clear()
         state.results.clear()

@@ -317,6 +317,13 @@ private fun FinancesCard(s: CareerState) {
                 StatCell("Ops reserved", money(s.remainingOpsCost()))
                 StatCell("Dev room", money(s.devBudgetAvailable()), valueColor = if (s.devBudgetAvailable() <= 0) Wine else Forest)
             }
+            if (s.crashDamageSpent > 0.0) {
+                VSpace(6.dp)
+                Text(
+                    "Includes ${money(s.crashDamageSpent)} in crash repair parts charged to the cost cap",
+                    fontSize = 11.sp, color = Wine, fontWeight = FontWeight.SemiBold
+                )
+            }
             VSpace(12.dp)
             Row(verticalAlignment = Alignment.Bottom) {
                 Label("Logistics · outside cap")
@@ -455,6 +462,13 @@ private fun UpgradesTab(c: GameController, s: CareerState) {
                     Mono(
                         if (s.playerUpgradeGain() > 0) "−%.3fs/lap".format(s.playerUpgradeGain()) else "0.000s/lap",
                         size = 13, color = Forest, weight = FontWeight.Bold
+                    )
+                }
+                if (s.crashDamageSpent > 0.0) {
+                    VSpace(6.dp)
+                    Text(
+                        "Crash repairs so far: ${money(s.crashDamageSpent)} deducted from upgrade room",
+                        fontSize = 11.sp, color = Wine
                     )
                 }
             }
