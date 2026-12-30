@@ -13,6 +13,8 @@ interface GameStore {
     fun saveLiveTeam(id: String)
     fun loadLiveBests(): Map<Int, LiveBest>
     fun saveLiveBests(bests: Map<Int, LiveBest>)
+    fun loadSliderHoldMode(): Boolean = false
+    fun saveSliderHoldMode(hold: Boolean) {}
 }
 
 class SaveManager(context: Context) : GameStore {
@@ -74,5 +76,11 @@ class SaveManager(context: Context) : GameStore {
             o.put(k.toString(), vo)
         }
         prefs.edit().putString("live_bests", o.toString()).apply()
+    }
+
+    override fun loadSliderHoldMode(): Boolean = prefs.getBoolean("slider_hold_mode", false)
+
+    override fun saveSliderHoldMode(hold: Boolean) {
+        prefs.edit().putBoolean("slider_hold_mode", hold).apply()
     }
 }

@@ -53,7 +53,10 @@ fun LiveRoundsScreen(c: GameController) {
         TopBar(
             title = "2026 Live Season",
             subtitle = "Real calendar · one-off events",
-            onBack = { c.back() }
+            onBack = { c.back() },
+            trailing = {
+                GhostButton("⚙ Controls") { c.showControlsSettings = true }
+            }
         )
         // team selector
         Row(
@@ -155,7 +158,10 @@ fun LiveRoundScreen(c: GameController, roundIdx: Int) {
         TopBar(
             title = circuit.gpName,
             subtitle = "${circuit.circuitName} · ${round.dateLabel}",
-            onBack = { c.back() }
+            onBack = { c.back() },
+            trailing = {
+                GhostButton("⚙") { c.showControlsSettings = true }
+            }
         )
         SoftCard(Modifier.fillMaxWidth(), padding = 14.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {

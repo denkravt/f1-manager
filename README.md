@@ -17,7 +17,7 @@ An offline Android racing-management game built around the real 2026 Formula 1 s
   - **Qualifying** — best of 3 separate flying hot laps (you cross the line at speed, not from a standstill). Any track-limits breach voids the lap. 1 development point per completed lap; your best valid time sets the grid.
   - **Race** — 5 laps from a standing start on your qualifying position. 1 development point per completed lap, top-10 championship points (25-18-15-12-10-8-6-4-2-1), automatic overtakes when your cumulative time closes on the car ahead. Every third off-track adds a 3.0 s penalty to your final race time — a rival who finished within 3 s of you will beat you in the classification.
 - **Driving (Lap Rat-style)** — real circuit maps, heading-up top-down camera, one thumb.
-  - 3-2-1 countdown, then slide up anywhere on the screen to accelerate, slide down to brake, release to coast. The car steers itself along the racing line; you only control speed.
+  - 3-2-1 countdown, then slide up anywhere on the screen to accelerate, slide down to brake. Use the `⚙` Controls button (in-game or on the menu) to choose whether releasing your finger jumps the slider back to `0` (coast) or keeps it held at your set throttle/brake position. The car steers itself along the racing line; you only control speed.
   - The map is drawn from real circuit outlines: asphalt, red/white kerbs at every corner, painted run-off, barrier, chequered start line, 300/200/100 braking boards, a cyan racing line and block scenery.
   - HUD like Lap Rat: circuit panel with next-corner glyph + distance and live minimap (top left/right), gear + speed + lap timer + vs-Pace-car delta card with LF/RF/LR/RR tyre chips (bottom left), vertical THR/BRK slider (right), 2× speed toggle and restart-attempt button.
   - Sector popups (S1/S2/S3 with delta vs the pace car), lap popups, lock-up, track-limits ×1/×2 toasts and penalty toast.
@@ -63,9 +63,12 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.18.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.19.0-debug.apk`.
 
 ## Changelog
+
+- **1.19.0** — Selectable slider behavior ("Jump back to 0" vs "Stay at set speed / position"):
+  - **Persisted slider release mode**: added `ControlsSettingsDialog` (`⚙` button in the top-left gameplay HUD — safely pausing physics & audio while open — plus `⚙ Slider` / `⚙ Controls` buttons on the Title Screen, Career Hub header, and 2026 Live Season screens) letting you choose between **Jump back to 0 (Coast)** (springs back to neutral on finger release) and **Stay at set speed / position (Hold)** (keeps throttle or brake held where you set it until moved again, with a center neutral tick line and tap-center snap to `0%` coast), saved automatically across app restarts. 44 JVM unit tests pass.
 
 - **1.18.0** — 3-lap Practice format & previous-lap Ghost Car replay:
   - **3-lap Practice sessions**: replaced the 5-minute countdown timer in Practice with 3 continuous flying hot laps (`PRAC 1/3 → 3/3`, track limits still unpoliced, 1 development point per completed lap) across Career, 2026 Live Season, HUD cards, and rules screens.

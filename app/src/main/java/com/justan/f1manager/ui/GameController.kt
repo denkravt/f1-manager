@@ -100,6 +100,14 @@ class GameController(private val save: GameStore) {
     var refreshTick by mutableStateOf(0)
     var showInfo by mutableStateOf(false)
     var infoTab by mutableStateOf(0)
+    var sliderHoldMode by mutableStateOf(save.loadSliderHoldMode())
+        private set
+    var showControlsSettings by mutableStateOf(false)
+
+    fun updateSliderHoldMode(hold: Boolean) {
+        sliderHoldMode = hold
+        save.saveSliderHoldMode(hold)
+    }
 
     // ------------------------------------------------------------- persistence
     fun persistCareer() {

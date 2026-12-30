@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -131,7 +132,20 @@ private class InputController {
     fun update(dt: Float) {
         val k = (dt * if (dragging) 24f else 15f).coerceIn(0f, 1f)
         value += (target - value) * k
-        if (!dragging && abs(value) < 0.004f) value = 0f
+        if (!dragging && abs(target) < 0.004f && abs(value) < 0.004f) value = 0f
+    }
+
+    fun onRelease(holdMode: Boolean) {
+        dragging = false
+        if (!holdMode) {
+            target = 0f
+        } else if (abs(target) < 0.045f) {
+            // Releasing right on the center neutral line snaps cleanly to 0% coast
+            target = 0f
+            value = 0f
+        } else {
+            value = target
+        }
     }
 
     /**
@@ -607,6 +621,8 @@ private class Toast(val title: String, val sub: String, val color: Color)
 @Composable
 fun PlayScreen(
     spec: SessionSpec,
+    sliderHoldMode: Boolean = false,
+    onSliderHoldModeChange: (Boolean) -> Unit = {},
     onFinish: (HotLapSession) -> Unit,
     onAbort: () -> Unit
 ) {
@@ -638,6 +654,8 @@ fun PlayScreen(
     var tick by remember { mutableIntStateOf(0) }
     var fastForward by remember { mutableStateOf(false) }
     var showAbort by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(false) }
+    val liveHoldMode by rememberUpdatedState(sliderHoldMode)
     var countdown by remember { mutableFloatStateOf(if (spec.mode == SessionMode.RACE) COUNTDOWN_START else 0f) }
     var shakeAmp by remember { mutableFloatStateOf(0f) }
     var gPitchDp by remember { mutableFloatStateOf(0f) }
@@ -715,8 +733,13 @@ fun PlayScreen(
 
                 val flyingMode = spec.mode != SessionMode.RACE
                 val blockingCountdown = !flyingMode && countdown > 0f
+                val dialogPaused = showAbort || showControls
 
-                if (session.phase == HotLapSession.Phase.RUNNING) {
+                if (dialogPaused) {
+                    prevS = sim.s; prevLat = sim.lat; prevV = sim.v
+                    prevGamma = sim.gamma; prevYaw = sim.yaw; prevElapsed = session.elapsed
+                    acc = 0.0
+                } else if (session.phase == HotLapSession.Phase.RUNNING) {
                     if (blockingCountdown) {
                         val nextCd = countdown - dt.toFloat()
                         countdown = nextCd
@@ -838,7 +861,7 @@ fun PlayScreen(
                     max(sim.frontLockFrac, sim.rearLockFrac) * 0.92
                 )
                 audio.slide = max(max(abs(atan2(sim.latVel, max(viewV, 15.0))) * 2.5, abs(sim.yaw) * 0.9), underSqueal).toFloat().coerceIn(0f, 1f)
-                audio.running = session.phase == HotLapSession.Phase.RUNNING &&
+                audio.running = !dialogPaused && session.phase == HotLapSession.Phase.RUNNING &&
                         ((!blockingCountdown && session.started) || (blockingCountdown && input.value > 0.04f))
 
                 if (session.pendingPracticeOffToast) {
@@ -1208,8 +1231,8 @@ fun PlayScreen(
                             input.target = (input.target - dragAmount.y / (size.height * 0.15f)).coerceIn(-1f, 1f)
                         }
                     },
-                    onDragEnd = { input.dragging = false; input.target = 0f },
-                    onDragCancel = { input.dragging = false; input.target = 0f }
+                    onDragEnd = { input.onRelease(liveHoldMode) },
+                    onDragCancel = { input.onRelease(liveHoldMode) }
                 )
             }
         )
@@ -1232,6 +1255,7 @@ fun PlayScreen(
                 }
                 RoundBtn("2×", active = fastForward) { fastForward = !fastForward }
                 RoundBtn("♪", active = soundOn) { soundOn = !soundOn; audio.enabled = soundOn }
+                RoundBtn("⚙", active = sliderHoldMode) { showControls = true }
             }
 
             // next corner is always relative to the rendered car (so the run-up shows T1 counting down)
@@ -1326,8 +1350,11 @@ fun PlayScreen(
                         }
                         VSpace(6.dp)
                         Text(
-                            if (cdNumber > 0) "Pre-stage throttle on the slider during 3-2-1!"
-                            else "Drag up = throttle · down = brake · release = coast",
+                            when {
+                                cdNumber > 0 -> "Pre-stage throttle on the slider during 3-2-1!"
+                                sliderHoldMode -> "Drag up = throttle · down = brake · slider holds position"
+                                else -> "Drag up = throttle · down = brake · release = coast"
+                            },
                             fontSize = 10.sp, color = HudSoft, textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1405,7 +1432,7 @@ fun PlayScreen(
 
             // throttle / brake slider: lower-right, Lap Rat position; the thumb sits exactly under the finger
             ThrottleSlider(
-                input.value, controlsActive, input,
+                input.value, controlsActive, sliderHoldMode, input,
                 Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 20.dp).width(96.dp).fillMaxHeight(0.42f)
             )
 
@@ -1554,6 +1581,20 @@ fun PlayScreen(
                 }
             }
         }
+    }
+
+    if (showControls) {
+        ControlsSettingsDialog(
+            sliderHoldMode = sliderHoldMode,
+            onSelectHoldMode = { hold ->
+                onSliderHoldModeChange(hold)
+                if (!hold && !input.dragging) {
+                    input.target = 0f
+                    input.value = 0f
+                }
+            },
+            onDismiss = { showControls = false }
+        )
     }
 
     if (showAbort) {
@@ -1967,12 +2008,14 @@ private fun CornerGlyph(corner: TrackCorner, geom: TrackGeometry, modifier: Modi
 }
 
 @Composable
-private fun ThrottleSlider(value: Float, enabled: Boolean, input: InputController, modifier: Modifier = Modifier) {
+private fun ThrottleSlider(value: Float, enabled: Boolean, holdMode: Boolean, input: InputController, modifier: Modifier = Modifier) {
     // Touch anywhere on the wide right-hand strip: the thumb jumps straight under the finger and
     // tracks its Y exactly (top = 100% throttle, centre = coast, bottom = 100% brake).
     // Keyed on Unit so holding throttle across countdown -> GO! never drops or restarts the gesture.
     var isEnabled by remember { mutableStateOf(enabled) }
     isEnabled = enabled
+    var isHoldMode by remember { mutableStateOf(holdMode) }
+    isHoldMode = holdMode
     Box(
         modifier.pointerInput(Unit) {
             awaitEachGesture {
@@ -1998,8 +2041,7 @@ private fun ThrottleSlider(value: Float, enabled: Boolean, input: InputControlle
                     change.consume()
                     apply(change.position.y)
                 }
-                input.dragging = false
-                input.target = 0f              // release = coast, thumb springs back to neutral
+                input.onRelease(isHoldMode)
             }
         }
     ) {
@@ -2029,10 +2071,16 @@ private fun ThrottleSlider(value: Float, enabled: Boolean, input: InputControlle
                 val half = (innerBottom - innerTop) / 2f
                 val trackW = w * 0.56f
                 val trackX = (w - trackW) / 2f
-                // recessed pale track
+                // recessed pale track + subtle center neutral tick line (helpful in Hold mode to tap 0% coast)
                 drawRoundRect(
                     SliderTrack, topLeft = Offset(trackX, innerTop), size = Size(trackW, innerBottom - innerTop),
                     cornerRadius = CornerRadius(trackW * 0.26f)
+                )
+                drawLine(
+                    SliderEdge,
+                    start = Offset(trackX - 3.dp.toPx(), mid),
+                    end = Offset(trackX + trackW + 3.dp.toPx(), mid),
+                    strokeWidth = 1.2.dp.toPx()
                 )
                 val v = value.coerceIn(-1f, 1f)
                 // fill from neutral to the thumb: muted green up / vermilion down

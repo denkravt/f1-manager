@@ -22,6 +22,7 @@ private class MemoryStore : GameStore {
     private var career: CareerState? = null
     private var liveTeam = "mercedes"
     private var liveBests: Map<Int, LiveBest> = emptyMap()
+    private var sliderHold = false
     var saves = 0
 
     override fun hasCareer(): Boolean = career != null
@@ -40,6 +41,8 @@ private class MemoryStore : GameStore {
         val copy = bests.mapValues { (_, v) -> LiveBest(v.practiceBest, v.qualiBest, v.qualiPos, v.racePos, v.raceBestLap, v.raceTime) }
         liveBests = copy
     }
+    override fun loadSliderHoldMode(): Boolean = sliderHold
+    override fun saveSliderHoldMode(hold: Boolean) { sliderHold = hold }
 }
 
 class GameFlowTest {
@@ -74,6 +77,13 @@ class GameFlowTest {
     fun careerWeekendEndToEnd() {
         val store = MemoryStore()
         val c = GameController(store)
+        assertFalse("slider defaults to jump back to 0", c.sliderHoldMode)
+        c.updateSliderHoldMode(true)
+        assertTrue("slider hold mode toggles on", c.sliderHoldMode)
+        assertTrue("slider hold mode persists across controller reload", GameController(store).sliderHoldMode)
+        c.updateSliderHoldMode(false)
+        assertFalse(c.sliderHoldMode)
+
         c.newCareer()
         assertEquals(Screen.TeamSelect, c.screen)
         c.confirmTeamSelection("mercedes", "russell")
@@ -167,6 +177,13 @@ class GameFlowTest {
     fun careerRaceCrashGivesDnfAndStillAdvances() {
         val store = MemoryStore()
         val c = GameController(store)
+        assertFalse("slider defaults to jump back to 0", c.sliderHoldMode)
+        c.updateSliderHoldMode(true)
+        assertTrue("slider hold mode toggles on", c.sliderHoldMode)
+        assertTrue("slider hold mode persists across controller reload", GameController(store).sliderHoldMode)
+        c.updateSliderHoldMode(false)
+        assertFalse(c.sliderHoldMode)
+
         c.newCareer()
         c.confirmTeamSelection("ferrari", "leclerc")
         val state = c.career!!

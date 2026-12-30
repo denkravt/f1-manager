@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.layout.PaddingValues as Paddings
 
 val Cream = Color(0xFFF4EFE4)
@@ -311,3 +312,80 @@ fun VSpace(h: Dp) { Spacer(Modifier.height(h)) }
 fun HSpace(w: Dp) { Spacer(Modifier.width(w)) }
 
 val ScreenPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+
+@Composable
+fun ControlsSettingsDialog(
+    sliderHoldMode: Boolean,
+    onSelectHoldMode: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(22.dp), color = CardBg) {
+            Column(Modifier.padding(20.dp)) {
+                Label("Controls · Throttle & Brake", color = Forest)
+                VSpace(4.dp)
+                SerifTitle("Slider behavior", size = 24)
+                VSpace(4.dp)
+                Text(
+                    "Choose what happens when you lift your finger off the throttle/brake slider.",
+                    fontSize = 12.sp, color = InkSoft, lineHeight = 17.sp
+                )
+                VSpace(14.dp)
+                SliderModeOptionCard(
+                    title = "Jump back to 0 (Coast)",
+                    desc = "Releasing your finger springs the slider back to 0% neutral coast.",
+                    selected = !sliderHoldMode,
+                    onClick = { onSelectHoldMode(false) }
+                )
+                VSpace(10.dp)
+                SliderModeOptionCard(
+                    title = "Stay at set speed / position (Hold)",
+                    desc = "Slider stays at the throttle or brake level you set until you move it again (tap center line for 0% coast).",
+                    selected = sliderHoldMode,
+                    onClick = { onSelectHoldMode(true) }
+                )
+                VSpace(16.dp)
+                PrimaryButton("Done", modifier = Modifier.fillMaxWidth()) { onDismiss() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SliderModeOptionCard(
+    title: String,
+    desc: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) Forest.copy(alpha = 0.08f) else Cream.copy(alpha = 0.65f))
+            .border(if (selected) 1.6.dp else 1.dp, if (selected) Forest else Hairline, shape)
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp)
+                .clip(CircleShape)
+                .border(1.8.dp, if (selected) Forest else InkSoft, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(Forest))
+            }
+        }
+        HSpace(12.dp)
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (selected) Forest else Ink)
+            VSpace(2.dp)
+            Text(desc, fontSize = 12.sp, color = InkSoft, lineHeight = 16.sp)
+        }
+    }
+}

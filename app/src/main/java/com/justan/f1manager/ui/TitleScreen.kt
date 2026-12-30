@@ -85,6 +85,11 @@ fun TitleScreen(c: GameController) {
             GhostButton("How to play", modifier = Modifier.weight(1f)) { c.infoTab = 0; c.showInfo = true }
             GhostButton("Model & sources", modifier = Modifier.weight(1f)) { c.infoTab = 1; c.showInfo = true }
         }
+        Spacer(Modifier.height(10.dp))
+        GhostButton(
+            "⚙ Slider: " + if (c.sliderHoldMode) "Stay at set speed" else "Jump back to 0",
+            modifier = Modifier.fillMaxWidth()
+        ) { c.showControlsSettings = true }
         Spacer(Modifier.height(26.dp))
         // season facts
         SoftCard(Modifier.fillMaxWidth(), padding = 14.dp) {
@@ -156,7 +161,7 @@ private fun Para(title: String, body: String) {
 
 @Composable
 private fun HowToContent() {
-    Para("The lap", "You drive one hot lap at a time. The car steers itself along the racing line — you only control the speed. Slide up anywhere on the screen to accelerate, slide down to brake. Let go and the car coasts.")
+    Para("The lap", "You drive one hot lap at a time. The car steers itself along the racing line — you only control the speed. Slide up anywhere on the screen to accelerate, slide down to brake. Use the ⚙ Controls setting to choose whether releasing your finger jumps the slider back to 0 (coast) or holds your set throttle/brake position.")
     Para("Speed vs. the corner", "Carry too much speed into a corner and the car runs wide off the ideal line, onto the grass and toward the barrier. Nothing pulls you back. Slow down enough and the car follows the line.")
     Para("Track limits", "Crossing the white line counts as going off track. In qualifying any off-track invalidates that lap. In the race every third off-track adds a 3.0 second penalty to your final race time — it can drop you behind a car that finished within 3 seconds of you. Track limits are not policed in practice. Hitting the barrier is a crash — a DNF in the race and a void lap in qualifying.")
     Para("Brake lock-ups", "Braking harder than 80% (the red part of the pedal) locks the wheels: braking and steering both get worse. Stay in the amber zone for maximum braking.")

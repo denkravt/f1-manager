@@ -99,6 +99,12 @@ private fun CareerHeader(c: GameController, s: CareerState, title: String, subti
             Text(subtitle, fontSize = 12.sp, color = InkSoft)
         }
         Box(
+            Modifier.clip(RoundedCornerShape(10.dp)).background(CreamDark).clickable { c.showControlsSettings = true }.padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            Label("⚙", color = Ink, size = 12)
+        }
+        HSpace(6.dp)
+        Box(
             Modifier.clip(RoundedCornerShape(10.dp)).background(CreamDark).clickable { c.back() }.padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Label("Menu", color = Ink, size = 10)

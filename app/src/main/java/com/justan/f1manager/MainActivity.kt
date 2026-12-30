@@ -12,6 +12,7 @@ import com.justan.f1manager.sim.CareerSim
 import com.justan.f1manager.sim.ReferenceDriver
 import com.justan.f1manager.sim.TrackCache
 import com.justan.f1manager.ui.CalendarScreen
+import com.justan.f1manager.ui.ControlsSettingsDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.justan.f1manager.ui.F1ManagerTheme
@@ -82,9 +83,18 @@ private fun App(c: GameController) {
         is Screen.LiveRound -> LiveRoundScreen(c, s.roundIdx)
         is Screen.Play -> PlayScreen(
             spec = s.spec,
+            sliderHoldMode = c.sliderHoldMode,
+            onSliderHoldModeChange = { c.updateSliderHoldMode(it) },
             onFinish = { session -> c.finishSession(s.spec, session) },
             onAbort = { c.abortSession(s.spec) }
         )
         is Screen.Result -> ResultScreen(c, s.data, s.spec)
+    }
+    if (c.showControlsSettings && s !is Screen.Play) {
+        ControlsSettingsDialog(
+            sliderHoldMode = c.sliderHoldMode,
+            onSelectHoldMode = { c.updateSliderHoldMode(it) },
+            onDismiss = { c.showControlsSettings = false }
+        )
     }
 }
