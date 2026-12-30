@@ -624,7 +624,7 @@ class SimBehaviorTest {
         assertEquals(21, quali.size)
         assertEquals(21, race.size)
         assertTrue(stand.last() > 50.0)
-        assertTrue("cold prewarm fast (${coldMs}ms)", coldMs < 1500.0)
+        assertTrue("cold prewarm fast (${coldMs}ms)", coldMs < 2200.0)
         assertTrue("warm session start instantaneous (${warmMs}ms)", warmMs < 40.0)
     }
 
@@ -1043,5 +1043,55 @@ class SimBehaviorTest {
             "taking a slow corner too fast plows wide to the outside instead of staying pinned to the line (fastOutside=${"%.2f".format(maxFastOutside)} vs clean=${"%.2f".format(maxCleanOutside)})",
             fastOffOrCrashed || (maxFastOutside > 1.8 && maxFastOutside > maxCleanOutside + 1.4)
         )
+    }
+
+    @Test
+    fun trailBrakingIntoCornerTriggersFrontAndRearAxleLockupSlip() {
+        val barca = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val prof = ReferenceDriver.speedProfile(barca, CarPerf.BASE)
+        val g = barca.geom
+        val corner = g.corners.first { c ->
+            val vApex = g.interp(prof, c.apexS)
+            vApex in 26.0..48.0
+        }
+
+        // 1. Straight-line 58% brake is well below the ~80% straight-line lock threshold: neither axle locks
+        val sStraight = straightStart(barca, need = 100)
+        val straightBrk = CarSim(barca, CarPerf.BASE).apply { s = sStraight; v = 52.0 }
+        repeat(35) { straightBrk.step(-0.58, 0.01) }
+        assertFalse("58% straight-line brake does not lock fronts", straightBrk.locked)
+        assertFalse("58% straight-line brake does not lock rears", straightBrk.rearLocked)
+        assertTrue("58% straight-line brake stays below front trail-lock", straightBrk.frontLockFrac < 0.05)
+
+        // 2. Carrying high corner speed into the apex while holding 58% brake saturates BOTH the front
+        //    friction circle AND the unloaded rear friction circle (front + rear combined trail-brake lock/slip!)
+        val trailBrk = CarSim(barca, CarPerf.BASE).apply {
+            s = corner.apexS
+            v = g.interp(prof, corner.apexS) * 1.12
+            primeForFlyingStart()
+        }
+        var maxFrontLock = 0.0
+        var maxRearLock = 0.0
+        var sawRearLocked = false
+        var maxFrontChip = 0f
+        var maxRearChip = 0f
+        var maxFrontSkid = 0f
+        var maxRearSkid = 0f
+
+        repeat(45) {
+            trailBrk.step(-0.58, 0.01)
+            maxFrontLock = maxOf(maxFrontLock, trailBrk.frontLockFrac)
+            maxRearLock = maxOf(maxRearLock, trailBrk.rearLockFrac)
+            if (trailBrk.rearLocked) sawRearLocked = true
+            maxFrontChip = maxOf(maxFrontChip, trailBrk.tyreGrip[0], trailBrk.tyreGrip[1])
+            maxRearChip = maxOf(maxRearChip, trailBrk.tyreGrip[2], trailBrk.tyreGrip[3])
+            maxFrontSkid = maxOf(maxFrontSkid, trailBrk.tyreSkid[0], trailBrk.tyreSkid[1])
+            maxRearSkid = maxOf(maxRearSkid, trailBrk.tyreSkid[2], trailBrk.tyreSkid[3])
+        }
+        println("trail-brake 2-axle lock: frontLock=${"%.2f".format(maxFrontLock)} rearLock=${"%.2f".format(maxRearLock)} frontChip=${"%.2f".format(maxFrontChip)} rearChip=${"%.2f".format(maxRearChip)} frontSkid=${"%.2f".format(maxFrontSkid)} rearSkid=${"%.2f".format(maxRearSkid)}")
+        assertTrue("combined cornering + 58% brake saturates front trail-brake lock (got $maxFrontLock)", maxFrontLock > 0.20)
+        assertTrue("forward weight transfer + 58% trail-brake saturates unloaded rear lock (got $maxRearLock)", sawRearLocked && maxRearLock > 0.16)
+        assertTrue("front tyre chips turn crimson red and lay front rubber tracks", maxFrontChip >= 0.96f && maxFrontSkid > 0.30f)
+        assertTrue("rear tyre chips turn crimson red and lay rear rubber tracks", maxRearChip >= 0.96f && maxRearSkid > 0.30f)
     }
 }

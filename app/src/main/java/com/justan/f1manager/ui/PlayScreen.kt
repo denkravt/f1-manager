@@ -149,7 +149,7 @@ private class Board(
 )
 
 /** Pre-allocated ring buffer of persistent world-space per-wheel asphalt skid marks (LF, RF, LR, RR). */
-private class SkidTrail(private val cap: Int = 800) {
+private class SkidTrail(private val cap: Int = 1600) {
     val x1 = FloatArray(cap)
     val y1 = FloatArray(cap)
     val x2 = FloatArray(cap)
@@ -199,11 +199,11 @@ private class SkidTrail(private val cap: Int = 800) {
                 prevX[w] = wx; prevY[w] = wy
                 continue
             }
-            if (d2 >= 0.10f) {
+            if (d2 >= 0.08f) {
                 val idx = head
                 x1[idx] = prevX[w]; y1[idx] = prevY[w]
                 x2[idx] = wx; y2[idx] = wy
-                alpha[idx] = (0.15f + 0.48f * intensity).coerceIn(0.12f, 0.64f)
+                alpha[idx] = (0.36f + 0.44f * intensity).coerceIn(0.32f, 0.80f)
                 head = (head + 1) % cap
                 if (count < cap) count++
                 prevX[w] = wx; prevY[w] = wy
@@ -241,6 +241,22 @@ private class TrackWorld(
         val i = f.toInt().coerceAtMost(n - 1)
         val t = f - i
         return arr[i] + (arr[i + 1] - arr[i]) * t
+    }
+
+    /** Inverse lookup: exact track arc-length s of the reference Pace Car at lap elapsed time [lapSec]. */
+    fun paceSAt(flying: Boolean, lapSec: Double): Double {
+        val arr = if (flying) refFly else refStand
+        val lapTotal = arr[n].coerceAtLeast(1.0)
+        val tMod = ((lapSec % lapTotal) + lapTotal) % lapTotal
+        var lo = 0
+        var hi = n
+        while (lo + 1 < hi) {
+            val mid = (lo + hi) ushr 1
+            if (arr[mid] <= tMod) lo = mid else hi = mid
+        }
+        val spanT = (arr[lo + 1] - arr[lo]).coerceAtLeast(1e-6)
+        val frac = ((tMod - arr[lo]) / spanT).coerceIn(0.0, 1.0)
+        return ((lo + frac) * ds) % totalLen
     }
 
     fun miniPoint(x: Double, y: Double): Offset =
@@ -453,26 +469,28 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
     val corners = g.corners
     val brakingCorners = ReferenceDriver.brakingCorners(spec.track, spec.perf)
 
-    // 300 / 200 / 100 m braking boards on the right-hand side, consistently anchored to each
-    // braking corner's apex (wrapping Turn 1 across s = 0, skipping flat-out kinks & overlaps)
+    // Symmetrical left + right 300 / 200 / 100 m braking board gates (like LapRatFullLap 00:40-00:44),
+    // giving strong peripheral tunnel-speed cues down straights and unambiguous braking gates!
     val boardSpecs = ReferenceDriver.buildBrakingBoards(spec.track, spec.perf)
-    val boards = ArrayList<Board>(boardSpecs.size)
+    val boards = ArrayList<Board>(boardSpecs.size * 2)
     for (bs in boardSpecs) {
         val (px, py) = g.centerPoint(bs.s, 0.0)
         val h = g.headingAt(bs.s)
         val lat = g.halfWidth + 3.7
-        boards.add(
-            Board(
-                x = (px - sin(h) * lat).toFloat(),
-                y = (py + cos(h) * lat).toFloat(),
-                tx = cos(h).toFloat(),
-                ty = sin(h).toFloat(),
-                label = "${bs.distMeters}",
-                distMeters = bs.distMeters,
-                cornerNum = bs.cornerNum,
-                s = bs.s
+        for (side in doubleArrayOf(1.0, -1.0)) {
+            boards.add(
+                Board(
+                    x = (px - sin(h) * (lat * side)).toFloat(),
+                    y = (py + cos(h) * (lat * side)).toFloat(),
+                    tx = cos(h).toFloat(),
+                    ty = sin(h).toFloat(),
+                    label = "${bs.distMeters}",
+                    distMeters = bs.distMeters,
+                    cornerNum = bs.cornerNum,
+                    s = bs.s
+                )
             )
-        )
+        }
     }
 
     // reference pace (standing + flying) scaled so the perfect flying lap equals the player's target
@@ -526,17 +544,17 @@ private fun lerpColor(a: Color, b: Color, t: Float): Color {
     )
 }
 
-private val TyreColGreen = Color(0xFF4A8548)
-private val TyreColYellow = Color(0xFFD6AE2B)
-private val TyreColOrange = Color(0xFFE07020)
-private val TyreColRed = Color(0xFFC43D1C)
+private val TyreColGreen = Color(0xFF3E723C)
+private val TyreColYellow = Color(0xFFE0BD2F)
+private val TyreColOrange = Color(0xFFE6791D)
+private val TyreColRed = Color(0xFFC6351A)
 
-/** Continuous Lap Rat 4-stage thermal/grip color ramp for each individual wheel (LF, RF, LR, RR). */
+/** Continuous Lap Rat 4-stage thermal/grip color ramp: turns bright orange in loaded corners and crimson red right at skid onset (>=0.96). */
 private fun tyreChipColor(gripUsed: Float): Color = when {
-    gripUsed <= 0.48f -> TyreColGreen
-    gripUsed <= 0.74f -> lerpColor(TyreColGreen, TyreColYellow, (gripUsed - 0.48f) / 0.26f)
-    gripUsed <= 0.95f -> lerpColor(TyreColYellow, TyreColOrange, (gripUsed - 0.74f) / 0.21f)
-    else -> lerpColor(TyreColOrange, TyreColRed, (gripUsed - 0.95f) / 0.22f)
+    gripUsed <= 0.44f -> TyreColGreen
+    gripUsed <= 0.68f -> lerpColor(TyreColGreen, TyreColYellow, (gripUsed - 0.44f) / 0.24f)
+    gripUsed <= 0.94f -> lerpColor(TyreColYellow, TyreColOrange, (gripUsed - 0.68f) / 0.26f)
+    else -> lerpColor(TyreColOrange, TyreColRed, (gripUsed - 0.94f) / 0.08f)
 }
 
 private fun ordinal(n: Int): String = when {
@@ -606,6 +624,7 @@ fun PlayScreen(
     var showAbort by remember { mutableStateOf(false) }
     var countdown by remember { mutableFloatStateOf(if (spec.mode == SessionMode.RACE) COUNTDOWN_START else 0f) }
     var shakeAmp by remember { mutableFloatStateOf(0f) }
+    var gPitchDp by remember { mutableFloatStateOf(0f) }
     var timeSec by remember { mutableFloatStateOf(0f) }
     var zoomFrac by remember { mutableFloatStateOf(0f) }
     var toast by remember { mutableStateOf<Toast?>(null) }
@@ -761,18 +780,13 @@ fun PlayScreen(
                     viewS = sDisp; viewLat = lDisp; viewV = vDisp
                     viewElapsed = prevElapsed + (session.elapsed - prevElapsed) * alpha
                     viewAlpha = alpha
-                    // Camera follows travel + partial yaw with natural rotational inertia while the car
-                    // pivots visibly around its rear axle as the steered front wheels pull the nose into corners!
+                    // Lap Rat instant nose-up camera anchored on the rear axle: the player car stays
+                    // crisp upright on screen while the circuit rotates instantaneously with the car's
+                    // nose and diagonal dark rubber tracks stream out at the true slip angle yaw!
                     val travelHead = geom.lineHeadingAt(sDisp) + gDisp
                     val noseHead = travelHead + yDisp
                     viewNoseHead = noseHead
-                    val spinBlend = ((abs(yDisp) - 0.35) / 0.55).coerceIn(0.0, 1.0)
-                    val target = travelHead + yDisp * (0.56 + 0.44 * spinBlend)
-                    var dh = target - viewHead
-                    while (dh > Math.PI) dh -= 2 * Math.PI
-                    while (dh < -Math.PI) dh += 2 * Math.PI
-                    val camRate = 9.5 + 14.5 * spinBlend
-                    viewHead = viewHead + dh * (1.0 - kotlin.math.exp(-dt * camRate))
+                    viewHead = noseHead
                 } else {
                     viewS = sim.s; viewLat = sim.lat; viewV = sim.v
                     viewHead = sim.noseHeading()
@@ -781,12 +795,14 @@ fun PlayScreen(
                     viewAlpha = 1.0
                 }
 
-                // smoothed rumble + zoom so hard braking / lock-ups / crashes stay calm
+                // Tactile rumble strictly on kerbs, lock-ups, heavy scrub, and off-track (smooth on straights!)
                 timeSec += dt.toFloat()
                 val kerbAudio = onKerb(geom, viewS, viewLat)
-                val shakeTarget = (if (sim.locked) 0.85f else 0f) + (if (sim.offTrack) 0.7f else 0f) +
-                        (if (kerbAudio) 0.35f else 0f) + 0.14f * (viewV.toFloat() / session.perf.topSpeed.toFloat())
-                shakeAmp += (shakeTarget - shakeAmp) * (1f - kotlin.math.exp(-dt.toFloat() * 8f))
+                val lockRumble = max(if (sim.locked) 0.75f else 0f, (sim.frontLockFrac.toFloat() * 0.45f + sim.rearLockFrac.toFloat() * 0.40f))
+                val shakeTarget = lockRumble + (if (sim.offTrack) 0.65f else 0f) + (if (kerbAudio) 0.32f else 0f)
+                shakeAmp += (shakeTarget - shakeAmp) * (1f - kotlin.math.exp(-dt.toFloat() * 10f))
+                val pitchTarget = (-sim.accelValue.toFloat() * 0.26f).coerceIn(-6f, 10f)
+                gPitchDp += (pitchTarget - gPitchDp) * (1f - kotlin.math.exp(-dt.toFloat() * 7f))
                 val sf = (viewV.toFloat() / session.perf.topSpeed.toFloat()).coerceIn(0f, 1f)
                 zoomFrac += (sf - zoomFrac) * (1f - kotlin.math.exp(-dt.toFloat() * 4f))
 
@@ -799,7 +815,10 @@ fun PlayScreen(
                 audio.locked = sim.locked
                 audio.offTrack = sim.offTrack
                 audio.kerb = kerbAudio
-                val underSqueal = ((sim.frontSlipRatio - 0.96) * 0.85).coerceIn(0.0, 1.0)
+                val underSqueal = max(
+                    ((sim.frontSlipRatio - 0.96) * 0.85).coerceIn(0.0, 1.0),
+                    max(sim.frontLockFrac, sim.rearLockFrac) * 0.92
+                )
                 audio.slide = max(max(abs(atan2(sim.latVel, max(viewV, 15.0))) * 2.5, abs(sim.yaw) * 0.9), underSqueal).toFloat().coerceIn(0f, 1f)
                 audio.running = session.phase == HotLapSession.Phase.RUNNING &&
                         ((!blockingCountdown && session.started) || (blockingCountdown && input.value > 0.04f))
@@ -963,13 +982,13 @@ fun PlayScreen(
             // faint verge band tint for depth
             drawRect(MapVerge.copy(alpha = 0.35f), topLeft = Offset.Zero, size = Size(w, h))
 
-            // speed-sensitive zoom: tighter in slow hairpins, wider at 320+ kph for long sightlines
-            val camScale = w / (52f + 24f * zoomFrac)
+            // Lap Rat speed portrayal: tight FOV (54 m -> 65 m, only ~20% zoom-out instead of 46%
+            // so 320+ kph rushes down the screen fast!) + lower 73% car anchor for long forward sightlines
+            // + subtle longitudinal G-force pitch shift under acceleration & heavy braking!
+            val camScale = w / (54f + 11f * zoomFrac)
             val shake = shakeAmp.dp.toPx()
-            // Lap Rat camera framing: car centered-lower on screen, anchored & pivoted at the REAR AXLE
-            // so front-wheel steering visibly swings the nose into corners instead of pivoting at the center!
             val fx = w * 0.48f + sin(timeSec * 34f) * shake
-            val fy = h * 0.65f + cos(timeSec * 29f) * shake
+            val fy = h * 0.73f - gPitchDp.dp.toPx() + cos(timeSec * 29f) * shake
             val carLen = max(CAR_RENDER_LEN_M * camScale, 19.dp.toPx())
             val carW = carLen * CAR_RENDER_ASPECT
             val rearOffScreen = carLen * CAR_REAR_AXLE_FRAC
@@ -978,12 +997,8 @@ fun PlayScreen(
             val rearScreenY = fy + rearOffScreen
             val rearWorldX = carX - cos(noseHead) * rearOffWorld
             val rearWorldY = carY - sin(noseHead) * rearOffWorld
-            var carRelCam = noseHead - head
-            while (carRelCam > Math.PI) carRelCam -= 2.0 * Math.PI
-            while (carRelCam < -Math.PI) carRelCam += 2.0 * Math.PI
-            val playerRotDeg = Math.toDegrees(carRelCam).toFloat().coerceIn(-42f, 42f)
 
-            visibleAheadMeters = (h * 0.65f) / max(camScale, 1f)
+            visibleAheadMeters = (h * 0.73f) / max(camScale, 1f)
             val rotDeg = (-Math.toDegrees(head) - 90.0).toFloat()
 
             withTransform({
@@ -1018,19 +1033,19 @@ fun PlayScreen(
                 for (c in world.curbs) drawLine(c.color, Offset(c.x1, c.y1), Offset(c.x2, c.y2), strokeWidth = c.w, cap = StrokeCap.Butt)
                 // racing line (subtle painted guide, not a rail)
                 drawPath(world.line, MapLine.copy(alpha = 0.72f), style = Stroke(0.26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                // persistent world-space per-tyre asphalt skid marks (LF, RF, LR, RR)
+                // persistent world-space per-tyre dark rubber tracks (LF, RF, LR, RR — synchronized 1:1 with red tyre chips!)
                 val sc = skidTrail.count
                 if (sc > 0) {
                     val cap = skidTrail.x1.size
                     val oldest = (skidTrail.head - sc + cap) % cap
                     for (k in 0 until sc) {
                         val idx = (oldest + k) % cap
-                        val ageFade = ((k + 1).toFloat() / sc).coerceIn(0.25f, 1f)
+                        val ageFade = ((k + 1).toFloat() / sc).coerceIn(0.32f, 1f)
                         drawLine(
-                            Color(0xFF17191A).copy(alpha = skidTrail.alpha[idx] * ageFade),
+                            Color(0xFF1A1D1F).copy(alpha = skidTrail.alpha[idx] * ageFade),
                             Offset(skidTrail.x1[idx], skidTrail.y1[idx]),
                             Offset(skidTrail.x2[idx], skidTrail.y2[idx]),
-                            strokeWidth = 0.27f,
+                            strokeWidth = 0.24f,
                             cap = StrokeCap.Round
                         )
                     }
@@ -1107,71 +1122,39 @@ fun PlayScreen(
                 }
             }
 
-            // ------- player car: pivots around its REAR AXLE so front-wheel steering visibly leads turn-in!
-            rotate(playerRotDeg, pivot = Offset(rearScreenX, rearScreenY)) {
-                drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f), steer = sim.steer.toFloat())
-
-                // ---- feel overlays (smoke & brake glow stream along the actual slip/travel vector) ----
-                val slipSin = sin(sim.yaw).toFloat()
-                val slipCos = cos(sim.yaw).toFloat()
-                val brakeAmt = (-input.value).coerceIn(0f, 1f)
-                if (brakeAmt > 0.05f) {
-                    val glow = HudRed.copy(alpha = 0.16f + 0.34f * brakeAmt)
-                    val r = carW * (0.24f + 0.14f * brakeAmt)
-                    drawCircle(glow, radius = r, center = Offset(fx - carW * 0.40f, fy - carLen * 0.27f))
-                    drawCircle(glow, radius = r, center = Offset(fx + carW * 0.40f, fy - carLen * 0.27f))
-                    drawCircle(glow.copy(alpha = glow.alpha * 0.75f), radius = r, center = Offset(fx - carW * 0.39f, fy + carLen * 0.285f))
-                    drawCircle(glow.copy(alpha = glow.alpha * 0.75f), radius = r, center = Offset(fx + carW * 0.39f, fy + carLen * 0.285f))
-                }
-                val frontPlowing = (sim.locked || sim.frontSlipRatio > 1.12) && viewVd > 8.0
-                if (frontPlowing) {
-                    val smokeAlpha = if (sim.locked) 0.24f else ((sim.frontSlipRatio.toFloat() - 1.08f) * 0.22f).coerceIn(0.06f, 0.20f)
-                    for (i in 0 until 6) {
-                        val ph = ((t * 0.05f + i * 0.2f) % 1f)
-                        val a = (1f - ph) * smokeAlpha
-                        val dist = ph * carLen * 1.6f
-                        val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * 0.40f + slipSin * dist
-                        val by = fy - carLen * 0.25f + slipCos * dist
-                        drawCircle(Color.White.copy(alpha = a), radius = carW * (0.15f + ph * 0.48f), center = Offset(bx, by))
-                    }
-                }
-                if (!sim.locked && (abs(sim.yaw) > 0.12 || sim.wheelspin) && viewVd > 10.0) {
-                    val smokeK = max((abs(sim.yaw).toFloat() * 1.4f).coerceIn(0f, 1f), if (sim.wheelspin) 0.7f else 0f)
-                    for (i in 0 until 5) {
-                        val ph = ((t * 0.058f + i * 0.21f) % 1f)
-                        val a = (1f - ph) * 0.20f * smokeK
-                        val dist = ph * carLen * 1.5f
-                        val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * 0.39f + slipSin * dist
-                        val by = fy + carLen * 0.28f + slipCos * dist
-                        drawCircle(Color(0xFFE9E6DF).copy(alpha = a), radius = carW * (0.18f + ph * 0.60f), center = Offset(bx, by))
-                    }
-                }
-                // dust when running through the grass / run-off
-                if (sim.offTrack && viewVd > 8.0) {
-                    for (i in 0 until 5) {
-                        val ph = ((t * 0.045f + i * 0.24f) % 1f)
-                        val a = (1f - ph) * 0.55f
-                        val bx = fx + sin(i * 2.1f + t * 0.2f) * carW * 0.9f
-                        val by = fy + carLen * 0.3f + ph * carLen * 1.5f
-                        drawCircle(MapRunoff.copy(alpha = a), radius = carW * (0.25f + ph * 0.9f), center = Offset(bx, by))
+            // Translucent cyan Pace / Ghost F1 car on track during Practice & Qualifying hot laps
+            // (matches LapRatFullLap: lets you visually read braking points, corner speed & delta live on track!)
+            if (spec.mode != SessionMode.RACE && started && running && session.lapClock > 0.02) {
+                val rotRad = Math.toRadians(rotDeg.toDouble())
+                val cosR = cos(rotRad)
+                val sinR = sin(rotRad)
+                val paceLapClock = session.lapClock - (session.elapsed - viewElapsed)
+                val paceS = world.paceSAt(flying, paceLapClock.coerceAtLeast(0.0))
+                val (paceX, paceY) = geom.carPoint(paceS, 0.0)
+                val dx = paceX - rearWorldX
+                val dy = paceY - rearWorldY
+                if (dx * dx + dy * dy <= 280.0 * 280.0) {
+                    val gx = (rearScreenX + (dx * cosR - dy * sinR) * camScale).toFloat()
+                    val gy = (rearScreenY + (dx * sinR + dy * cosR) * camScale).toFloat()
+                    var relH = geom.lineHeadingAt(paceS) - head
+                    while (relH > Math.PI) relH -= 2.0 * Math.PI
+                    while (relH < -Math.PI) relH += 2.0 * Math.PI
+                    rotate(Math.toDegrees(relH).toFloat(), pivot = Offset(gx, gy)) {
+                        drawGhostCar(Offset(gx, gy), carLen, carW)
                     }
                 }
             }
-            // speed streaks rushing past the screen edges (grow with speed -> 300 kph reads fast)
-            if (speedFrac > 0.22f) {
-                val k = ((speedFrac - 0.22f) / 0.78f).coerceIn(0f, 1f)
-                val n = (14 + (16 * k).toInt())
-                for (i in 0 until n) {
-                    val lane = ((i * 37) % 31) / 100f
-                    val px = if (i % 2 == 0) lane * w else w - lane * w
-                    val phase = ((i * 0.37f) + t * (0.05f + 0.11f * k)) % 1f
-                    val y = phase * (h + 260f) - 130f
-                    val len = (36f + 170f * k) * density
-                    drawLine(
-                        Color.White.copy(alpha = 0.10f + 0.30f * k),
-                        Offset(px, y), Offset(px, y + len),
-                        strokeWidth = (1.9f + 2.4f * k) * density, cap = StrokeCap.Round
-                    )
+
+            // ------- player car: crisp upright Lap Rat nose-up framing (no cartoon puff smoke circles;
+            //         sliding is portrayed cleanly via crisp dark world rubber tracks & diagonal road motion!)
+            drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f), steer = sim.steer.toFloat())
+            if (sim.offTrack && viewVd > 8.0) {
+                for (i in 0 until 4) {
+                    val ph = ((t * 0.045f + i * 0.25f) % 1f)
+                    val a = (1f - ph) * 0.36f
+                    val bx = fx + sin(i * 2.1f + t * 0.2f) * carW * 0.7f
+                    val by = fy + carLen * 0.3f + ph * carLen * 1.3f
+                    drawCircle(MapRunoff.copy(alpha = a), radius = carW * (0.22f + ph * 0.65f), center = Offset(bx, by))
                 }
             }
         }
@@ -1715,6 +1698,59 @@ private fun DrawScope.drawCar(c: Offset, len: Float, w: Float, team: Color, brak
     drawRoundRect(Color(0xFFFF3B30).copy(alpha = tailAlpha), topLeft = Offset(x - w * 0.026f, y + len * 0.456f), size = Size(w * 0.052f, len * 0.030f), cornerRadius = CornerRadius(w * 0.015f))
 }
 
+/** Translucent cyan outline Pace / Ghost F1 car (matches LapRatFullLap's on-track reference car). */
+private fun DrawScope.drawGhostCar(c: Offset, len: Float, w: Float) {
+    val x = c.x
+    val y = c.y
+    val ghostFill = MapLine.copy(alpha = 0.16f)
+    val ghostStroke = MapLine.copy(alpha = 0.78f)
+    val st = Stroke(width = (w * 0.045f).coerceAtLeast(1.1f), join = StrokeJoin.Round)
+
+    // 4 tyre outlines
+    drawRoundRect(ghostFill, topLeft = Offset(x - w * 0.492f, y - len * 0.358f), size = Size(w * 0.195f, len * 0.176f), cornerRadius = CornerRadius(w * 0.055f))
+    drawRoundRect(ghostStroke, topLeft = Offset(x - w * 0.492f, y - len * 0.358f), size = Size(w * 0.195f, len * 0.176f), cornerRadius = CornerRadius(w * 0.055f), style = st)
+    drawRoundRect(ghostFill, topLeft = Offset(x + w * 0.297f, y - len * 0.358f), size = Size(w * 0.195f, len * 0.176f), cornerRadius = CornerRadius(w * 0.055f))
+    drawRoundRect(ghostStroke, topLeft = Offset(x + w * 0.297f, y - len * 0.358f), size = Size(w * 0.195f, len * 0.176f), cornerRadius = CornerRadius(w * 0.055f), style = st)
+    drawRoundRect(ghostFill, topLeft = Offset(x - w * 0.500f, y + len * 0.182f), size = Size(w * 0.230f, len * 0.205f), cornerRadius = CornerRadius(w * 0.062f))
+    drawRoundRect(ghostStroke, topLeft = Offset(x - w * 0.500f, y + len * 0.182f), size = Size(w * 0.230f, len * 0.205f), cornerRadius = CornerRadius(w * 0.062f), style = st)
+    drawRoundRect(ghostFill, topLeft = Offset(x + w * 0.270f, y + len * 0.182f), size = Size(w * 0.230f, len * 0.205f), cornerRadius = CornerRadius(w * 0.062f))
+    drawRoundRect(ghostStroke, topLeft = Offset(x + w * 0.270f, y + len * 0.182f), size = Size(w * 0.230f, len * 0.205f), cornerRadius = CornerRadius(w * 0.062f), style = st)
+
+    // front wing + modern coke-bottle chassis + rear wing outline
+    val frontWing = Path().apply {
+        moveTo(x, y - len * 0.495f)
+        lineTo(x + w * 0.45f, y - len * 0.450f)
+        lineTo(x + w * 0.45f, y - len * 0.392f)
+        lineTo(x, y - len * 0.426f)
+        lineTo(x - w * 0.45f, y - len * 0.392f)
+        lineTo(x - w * 0.45f, y - len * 0.450f)
+        close()
+    }
+    drawPath(frontWing, ghostFill)
+    drawPath(frontWing, ghostStroke, style = st)
+
+    val body = Path().apply {
+        moveTo(x, y - len * 0.485f)
+        quadraticTo(x + w * 0.065f, y - len * 0.44f, x + w * 0.095f, y - len * 0.30f)
+        lineTo(x + w * 0.135f, y - len * 0.13f)
+        lineTo(x + w * 0.365f, y - len * 0.085f)
+        quadraticTo(x + w * 0.375f, y + len * 0.02f, x + w * 0.295f, y + len * 0.13f)
+        quadraticTo(x + w * 0.155f, y + len * 0.24f, x + w * 0.082f, y + len * 0.37f)
+        lineTo(x - w * 0.082f, y + len * 0.37f)
+        quadraticTo(x - w * 0.155f, y + len * 0.24f, x - w * 0.295f, y + len * 0.13f)
+        quadraticTo(x - w * 0.375f, y + len * 0.02f, x - w * 0.365f, y - len * 0.085f)
+        lineTo(x - w * 0.135f, y - len * 0.13f)
+        lineTo(x - w * 0.095f, y - len * 0.30f)
+        quadraticTo(x - w * 0.065f, y - len * 0.44f, x, y - len * 0.485f)
+        close()
+    }
+    drawPath(body, ghostFill)
+    drawPath(body, ghostStroke, style = st)
+
+    drawRoundRect(ghostFill, topLeft = Offset(x - w * 0.335f, y + len * 0.382f), size = Size(w * 0.670f, len * 0.082f), cornerRadius = CornerRadius(w * 0.025f))
+    drawRoundRect(ghostStroke, topLeft = Offset(x - w * 0.335f, y + len * 0.382f), size = Size(w * 0.670f, len * 0.082f), cornerRadius = CornerRadius(w * 0.025f), style = st)
+}
+
 private fun DrawScope.drawBoard(b: Board) {
     // board local axes: up = travel direction, right = driver's right
     val ux = b.tx; val uy = b.ty
@@ -2111,6 +2147,21 @@ private fun DriverCard(
             Text("BEST ${fmtLap(session.bestLapTime())}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudSoft)
         } else if (spec.mode == SessionMode.RACE) {
             Text("GRID P${spec.playerGridPos}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudSoft)
+        }
+        // Lap Rat horizontal live delta bar at the bottom of the driver card in Practice & Qualifying
+        if (started && session.phase == HotLapSession.Phase.RUNNING && spec.mode != SessionMode.RACE) {
+            VSpace(4.dp)
+            val barFill = (abs(delta) / 1.6).coerceIn(0.06, 1.0).toFloat()
+            val barColor = if (delta <= 0.0) HudGreen else Color(0xFFF0B429)
+            Box(
+                Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFFE9E4D8))
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(barFill).height(6.dp)
+                        .align(if (delta <= 0.0) Alignment.CenterEnd else Alignment.CenterStart)
+                        .background(barColor)
+                )
+            }
         }
     }
 }
