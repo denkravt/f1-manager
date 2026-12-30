@@ -94,7 +94,7 @@ class GameFlowTest {
         // ---------- practice
         assertTrue(c.startCareerSession(SessionMode.PRACTICE))
         val (pSpec, pSession) = playCurrent(c)
-        assertTrue("practice laps = ${pSession.laps.size}", pSession.laps.size in 3..6)
+        assertEquals("practice completes after 3 laps", 3, pSession.laps.size)
         assertEquals(HotLapSession.Phase.FINISHED, pSession.phase)
         assertFalse(pSession.crashed)
         c.finishSession(pSpec, pSession)

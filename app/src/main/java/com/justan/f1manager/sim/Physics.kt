@@ -821,17 +821,83 @@ data class SessionEvent(val kind: EventKind, val message: String)
 
 enum class EventKind { LOCKUP, OFF_TRACK, PENALTY, LAP, CRASH, SPIN, FINISH }
 
+/** Recorded trajectory of a completed player lap for 120 Hz ghost-car replay & live delta comparison. */
+class GhostLap(
+    val geom: TrackGeometry,
+    val lapTime: Double,
+    val times: DoubleArray,
+    val unwrappedS: DoubleArray,
+    val lats: DoubleArray,
+    val headings: DoubleArray,
+    val endSpeed: Double
+) {
+    data class Pose(val s: Double, val lat: Double, val heading: Double)
+
+    val totalLen: Double get() = geom.totalLen
+
+    /** Interpolated ghost (s, lat, noseHeading) at elapsed time [lapSec] into the lap. */
+    fun poseAt(lapSec: Double): Pose {
+        val m = times.size
+        if (m == 0) return Pose(0.0, 0.0, 0.0)
+        if (lapSec <= 0.0 || m == 1) {
+            val s0 = ((unwrappedS[0] % totalLen) + totalLen) % totalLen
+            return Pose(s0, lats[0], headings[0])
+        }
+        if (lapSec >= lapTime) {
+            val dtAfter = lapSec - lapTime
+            val sWrap = ((totalLen + endSpeed * dtAfter) % totalLen + totalLen) % totalLen
+            val decay = kotlin.math.exp(-dtAfter * 1.5)
+            var endHeadOff = headings[m - 1] - geom.lineHeadingAt(0.0)
+            while (endHeadOff > Math.PI) endHeadOff -= 2.0 * Math.PI
+            while (endHeadOff < -Math.PI) endHeadOff += 2.0 * Math.PI
+            return Pose(sWrap, lats[m - 1] * decay, geom.lineHeadingAt(sWrap) + endHeadOff * decay)
+        }
+        var lo = 0
+        var hi = m - 1
+        while (lo + 1 < hi) {
+            val mid = (lo + hi) ushr 1
+            if (times[mid] <= lapSec) lo = mid else hi = mid
+        }
+        val span = (times[lo + 1] - times[lo]).coerceAtLeast(1e-6)
+        val frac = ((lapSec - times[lo]) / span).coerceIn(0.0, 1.0)
+        val uS = unwrappedS[lo] + (unwrappedS[lo + 1] - unwrappedS[lo]) * frac
+        val sWrap = ((uS % totalLen) + totalLen) % totalLen
+        val lat = lats[lo] + (lats[lo + 1] - lats[lo]) * frac
+        var dh = headings[lo + 1] - headings[lo]
+        while (dh > Math.PI) dh -= 2.0 * Math.PI
+        while (dh < -Math.PI) dh += 2.0 * Math.PI
+        return Pose(sWrap, lat, headings[lo] + dh * frac)
+    }
+
+    /** Elapsed time at which this recorded lap reached arc-length [s] (0..totalLen). */
+    fun timeAtS(s: Double): Double {
+        val m = unwrappedS.size
+        if (m == 0) return 0.0
+        val target = ((s % totalLen) + totalLen) % totalLen
+        if (target <= unwrappedS[0]) return times[0]
+        if (target >= unwrappedS[m - 1]) return times[m - 1]
+        var lo = 0
+        var hi = m - 1
+        while (lo + 1 < hi) {
+            val mid = (lo + hi) ushr 1
+            if (unwrappedS[mid] <= target) lo = mid else hi = mid
+        }
+        val spanS = (unwrappedS[lo + 1] - unwrappedS[lo]).coerceAtLeast(1e-6)
+        val frac = ((target - unwrappedS[lo]) / spanS).coerceIn(0.0, 1.0)
+        return times[lo] + (times[lo + 1] - times[lo]) * frac
+    }
+}
+
 /**
- * One timed session: practice (5:00 of flying hot laps), qualifying (best of 3 separate flying
+ * One driving session: practice (3 continuous flying hot laps), qualifying (best of 3 separate flying
  * hot laps, any track-limits breach or spin voids the lap) or race (5 consecutive laps from a standing start).
  */
 class HotLapSession(
     val mode: SessionMode,
     val track: Track,
     val perf: CarPerf,
-    val timeLimitSec: Double = GameData.PRACTICE_SECONDS,
     val attempts: Int = GameData.QUALI_ATTEMPTS,
-    val totalLaps: Int = GameData.RACE_LAPS,
+    val totalLaps: Int = if (mode == SessionMode.PRACTICE) GameData.PRACTICE_LAPS else GameData.RACE_LAPS,
     val raceOpponents: List<RaceAi> = emptyList(),
     val gridOrder: List<String> = emptyList(),
     val playerGridPos: Int = 0,
@@ -867,6 +933,19 @@ class HotLapSession(
     var voidHeadline: String? = null // Lap Rat style failure headline, e.g. "Spun at T11"
     var voidReason: String? = null   // diagnostic detail, e.g. "You carried 7 kph more than target into T11 and lost grip."
     var lastLap: LapRecord? = null
+
+    /** Most recently completed player lap attempt in this session (replaces Pace Car ghost after >= 1 completed lap). */
+    var previousLapGhost: GhostLap? = null
+        private set
+
+    private var recTimes = DoubleArray(2560)
+    private var recUnwrappedS = DoubleArray(2560)
+    private var recLats = DoubleArray(2560)
+    private var recHeadings = DoubleArray(2560)
+    private var recCount = 0
+    private var recUnwrappedCursor = 0.0
+    private var recPrevS = 0.0
+    private var recLastSampleClock = -1.0
 
     /** Practice-only: inform HUD of non-enforced track limits (like LapRatSample) without counting penalties. */
     var pendingPracticeOffToast: Boolean = false
@@ -927,11 +1006,61 @@ class HotLapSession(
     val liveRivals: MutableList<LiveRivalCar> = mutableListOf()
 
     val isQualifying: Boolean get() = mode == SessionMode.QUALIFYING
-    val timeLeft: Double get() = (timeLimitSec - elapsed).coerceAtLeast(0.0)
     val progress: Double get() = when (mode) {
-        SessionMode.PRACTICE -> elapsed / timeLimitSec
+        SessionMode.PRACTICE -> (laps.size + (lapClock / 80.0).coerceIn(0.0, 0.99)) / totalLaps
         SessionMode.QUALIFYING -> (attemptIndex + currentLap.coerceAtMost(1)) * 1.0 / attempts
         SessionMode.RACE -> (laps.size + lapClock / 80.0) / totalLaps
+    }
+
+    private fun appendGhostSample(t: Double, uS: Double, lat: Double, head: Double) {
+        if (recCount >= recTimes.size) {
+            val nextCap = recTimes.size * 2
+            recTimes = recTimes.copyOf(nextCap)
+            recUnwrappedS = recUnwrappedS.copyOf(nextCap)
+            recLats = recLats.copyOf(nextCap)
+            recHeadings = recHeadings.copyOf(nextCap)
+        }
+        recTimes[recCount] = t
+        recUnwrappedS[recCount] = uS
+        recLats[recCount] = lat
+        recHeadings[recCount] = head
+        recCount++
+        recLastSampleClock = t
+    }
+
+    private fun resetLapGhostRecorder(seedStartSample: Boolean) {
+        recCount = 0
+        recLastSampleClock = -1.0
+        val startS = if (sim.s < track.geom.totalLen * 0.5) sim.s.coerceAtLeast(0.0) else 0.0
+        recUnwrappedCursor = startS
+        recPrevS = sim.s
+        if (seedStartSample && mode != SessionMode.RACE) {
+            appendGhostSample(0.0, startS, sim.lat, sim.noseHeading())
+        }
+    }
+
+    private fun finalizeGhostLap(rawLapTime: Double): GhostLap {
+        val totalLen = track.geom.totalLen
+        if (recCount == 0) {
+            appendGhostSample(0.0, 0.0, sim.lat, sim.noseHeading())
+        }
+        if (rawLapTime > recTimes[recCount - 1] + 1e-5) {
+            appendGhostSample(rawLapTime, totalLen, sim.lat, sim.noseHeading())
+        } else {
+            recTimes[recCount - 1] = rawLapTime
+            recUnwrappedS[recCount - 1] = totalLen
+            recLats[recCount - 1] = sim.lat
+            recHeadings[recCount - 1] = sim.noseHeading()
+        }
+        return GhostLap(
+            geom = track.geom,
+            lapTime = rawLapTime,
+            times = recTimes.copyOf(recCount),
+            unwrappedS = recUnwrappedS.copyOf(recCount),
+            lats = recLats.copyOf(recCount),
+            headings = recHeadings.copyOf(recCount),
+            endSpeed = sim.v
+        )
     }
 
     private fun resetSpinTracker() {
@@ -948,6 +1077,8 @@ class HotLapSession(
     fun begin() {
         totalCrashes = 0
         crashDamageCostM = 0.0
+        previousLapGhost = null
+        resetLapGhostRecorder(seedStartSample = false)
         when (mode) {
             SessionMode.QUALIFYING -> beginAttempt()
             else -> {
@@ -971,6 +1102,7 @@ class HotLapSession(
     fun beginAttempt() {
         sim.reset()
         resetSpinTracker()
+        resetLapGhostRecorder(seedStartSample = false)
         started = false
         approaching = false
         lapClock = 0.0
@@ -1028,6 +1160,7 @@ class HotLapSession(
         started = true
         lapClock = 0.0
         resetSpinTracker()
+        resetLapGhostRecorder(seedStartSample = true)
         sim.pendingCrash = false
         sim.pendingOffEvent = false
         sim.pendingLockEvent = false
@@ -1037,7 +1170,7 @@ class HotLapSession(
     /** Call after a qualifying attempt has been recorded (or crashed) to move on. */
     fun nextAttempt() {
         if (mode == SessionMode.PRACTICE) {
-            if (elapsed >= timeLimitSec) phase = Phase.FINISHED else phase = Phase.BETWEEN_ATTEMPTS
+            phase = if (laps.size >= totalLaps) Phase.FINISHED else Phase.BETWEEN_ATTEMPTS
             return
         }
         if (attemptIndex + 1 >= attempts) {
@@ -1052,7 +1185,7 @@ class HotLapSession(
     /** From BETWEEN_ATTEMPTS: resume practice flying lap, or advance to the next qualifying attempt. */
     fun startNextAttempt() {
         if (mode == SessionMode.PRACTICE) {
-            if (elapsed >= timeLimitSec) {
+            if (laps.size >= totalLaps) {
                 phase = Phase.FINISHED
             } else {
                 beginAttempt()
@@ -1520,6 +1653,18 @@ class HotLapSession(
         val sp = sim.v * 3.6
         if (sp > lapTopSpeed) lapTopSpeed = sp
 
+        if (mode != SessionMode.RACE && !sim.lapCrossed) {
+            val totalLen = track.geom.totalLen
+            var ds = sim.s - recPrevS
+            if (ds < -totalLen * 0.5) ds += totalLen
+            if (ds > totalLen * 0.5) ds -= totalLen
+            recUnwrappedCursor = (recUnwrappedCursor + ds).coerceIn(recUnwrappedCursor, totalLen - 0.01)
+            recPrevS = sim.s
+            if (recCount == 0 || lapClock - recLastSampleClock >= 0.04) {
+                appendGhostSample(lapClock, recUnwrappedCursor, sim.lat, sim.noseHeading())
+            }
+        }
+
         // If a hot-lap spin is already underway in Practice or Qualifying, let the visual spin
         // play out for ~1.05 s (or until speed scrubs below ~43 kph, just like LapRatSample at 1:06.8)
         // before freezing onto the "Spun at T#" diagnostic card.
@@ -1623,17 +1768,6 @@ class HotLapSession(
             return
         }
         if (sim.lapCrossed) onLapCompleted()
-
-        when (mode) {
-            SessionMode.PRACTICE -> {
-                if (elapsed >= timeLimitSec) {
-                    phase = Phase.FINISHED
-                    events.add(SessionEvent(EventKind.FINISH, "Chequered flag"))
-                }
-            }
-            SessionMode.RACE -> { /* handled in onLapCompleted */ }
-            SessionMode.QUALIFYING -> { /* handled in onLapCompleted */ }
-        }
     }
 
     private fun onLapCompleted() {
@@ -1643,6 +1777,9 @@ class HotLapSession(
             topSpeedKmh = lapTopSpeed, lockups = lapLockups, offTracks = lapOffs,
             valid = !crashed
         )
+        if (mode != SessionMode.RACE && !crashed) {
+            previousLapGhost = finalizeGhostLap(raw)
+        }
         laps.add(rec)
         lastLap = rec
         events.add(SessionEvent(EventKind.LAP, formatLap(rec.time)))
@@ -1651,6 +1788,7 @@ class HotLapSession(
         lapLockups = 0
         lapOffs = 0
         resetSpinTracker()
+        resetLapGhostRecorder(seedStartSample = true)
         when (mode) {
             SessionMode.QUALIFYING -> finishQualifyingAttempt(void = false)
             SessionMode.RACE -> {
@@ -1663,6 +1801,10 @@ class HotLapSession(
             SessionMode.PRACTICE -> {
                 currentLap = laps.size
                 sim.flatspot = false
+                if (laps.size >= totalLaps) {
+                    phase = Phase.FINISHED
+                    events.add(SessionEvent(EventKind.FINISH, "Practice complete"))
+                }
             }
         }
     }
@@ -1670,9 +1812,10 @@ class HotLapSession(
     private fun failPracticeLap(headline: String, detail: String) {
         voidHeadline = headline
         voidReason = detail
-        if (elapsed >= timeLimitSec) {
+        resetLapGhostRecorder(seedStartSample = false)
+        if (laps.size >= totalLaps) {
             phase = Phase.FINISHED
-            events.add(SessionEvent(EventKind.FINISH, "Chequered flag"))
+            events.add(SessionEvent(EventKind.FINISH, "Practice complete"))
         } else {
             phase = Phase.BETWEEN_ATTEMPTS
         }

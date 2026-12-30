@@ -14,6 +14,7 @@ import com.justan.f1manager.sim.TrackCache
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -104,12 +105,11 @@ class SimBehaviorTest {
     @Test
     fun referenceDriverCompletesPracticeSession() {
         val track = TrackCache.get(GameData.circuitById["austria"]!!)
-        val session = HotLapSession(SessionMode.PRACTICE, track, CarPerf.BASE, timeLimitSec = 300.0)
+        val session = HotLapSession(SessionMode.PRACTICE, track, CarPerf.BASE)
         session.begin()
         driveSession(session)
         assertEquals(HotLapSession.Phase.FINISHED, session.phase)
-        assertTrue("practice laps = ${session.laps.size}", session.laps.size in 4..6)
-        assertEquals("dev points = laps", session.laps.size, session.laps.size)
+        assertEquals("practice completes after 3 laps", 3, session.laps.size)
     }
 
     @Test
@@ -1204,5 +1204,72 @@ class SimBehaviorTest {
         assertEquals("Singapore Qualifying T1-T3 chicane stays valid without Track Limits", HotLapSession.Phase.RUNNING, session.phase)
         assertEquals("zero off-track violations", 0, session.totalOffTracks)
         assertTrue("car turns cleanly with comfortable margin inside 7.4m white lines (got ${"%.2f".format(maxCenterLat)}m)", maxCenterLat < g.halfWidth - 0.35)
+    }
+
+    @Test
+    fun ghostCarSwitchesFromPaceCarToPreviousCompletedLapAttempt() {
+        val austria = TrackCache.get(GameData.circuitById["austria"]!!)
+        val prof = ReferenceDriver.speedProfile(austria, CarPerf.BASE)
+        val g = austria.geom
+
+        // 1. Practice (3 laps): Lap 1 uses Pace Car (previousLapGhost == null), Lap 2 uses Lap 1's
+        //    recorded attempt, Lap 3 switches to Lap 2's recorded attempt, then session finishes at 3 laps.
+        val prac = HotLapSession(SessionMode.PRACTICE, austria, CarPerf.BASE)
+        prac.begin()
+        assertEquals("practice defaults to 3 laps", 3, prac.totalLaps)
+        assertNull("before completing a lap, ghost defaults to Pace Car", prac.previousLapGhost)
+
+        // Drive Lap 1 at full reference pace
+        while (prac.laps.size < 1 && prac.phase == HotLapSession.Phase.RUNNING) {
+            prac.step(ReferenceDriver.control(austria, prof, prac.sim.s, prac.sim.v), 0.02)
+        }
+        assertEquals(1, prac.laps.size)
+        val ghostAfterLap1 = prac.previousLapGhost
+        assertNotNull("after Lap 1 completes, ghost switches to Lap 1 attempt", ghostAfterLap1)
+        assertEquals(prac.laps[0].time, ghostAfterLap1!!.lapTime, 1e-6)
+        val midPose1 = ghostAfterLap1.poseAt(ghostAfterLap1.lapTime * 0.5)
+        assertTrue("mid-lap ghost s is halfway around circuit (s=${"%.1f".format(midPose1.s)})", midPose1.s in (g.totalLen * 0.25)..(g.totalLen * 0.78))
+        assertEquals("timeAtS round-trips mid-lap s", ghostAfterLap1.lapTime * 0.5, ghostAfterLap1.timeAtS(midPose1.s), 0.15)
+
+        // Drive Lap 2 slightly slower (92% target speed) -> Lap 3 ghost must switch to Lap 2's slower attempt!
+        while (prac.laps.size < 2 && prac.phase == HotLapSession.Phase.RUNNING) {
+            val target = g.interp(prof, prac.sim.s) * 0.92
+            prac.step(ReferenceDriver.controlTarget(austria, target, prac.sim.s, prac.sim.v), 0.02)
+        }
+        assertEquals(2, prac.laps.size)
+        val ghostAfterLap2 = prac.previousLapGhost
+        assertNotNull(ghostAfterLap2)
+        assertTrue("Lap 2 was slower than Lap 1", prac.laps[1].time > prac.laps[0].time + 1.5)
+        assertEquals("ghost updates to most recent completed lap attempt (Lap 2)", prac.laps[1].time, ghostAfterLap2!!.lapTime, 1e-6)
+
+        // Complete Lap 3 -> Practice finishes cleanly at 3 laps
+        while (prac.phase == HotLapSession.Phase.RUNNING) {
+            prac.step(ReferenceDriver.control(austria, prof, prac.sim.s, prac.sim.v), 0.02)
+        }
+        assertEquals("Practice finishes after 3 completed laps", HotLapSession.Phase.FINISHED, prac.phase)
+        assertEquals(3, prac.laps.size)
+
+        // 2. Qualifying (3 attempts): Attempt 1 = Pace Car; completing Attempt 1 switches Attempt 2
+        //    to Attempt 1's ghost; voiding Attempt 2 mid-lap preserves Attempt 1's completed ghost for Attempt 3!
+        val quali = HotLapSession(SessionMode.QUALIFYING, austria, CarPerf.BASE)
+        quali.begin()
+        assertNull("Qualifying Attempt 1 uses Pace Car", quali.previousLapGhost)
+        while (quali.phase == HotLapSession.Phase.RUNNING) {
+            quali.step(ReferenceDriver.control(austria, prof, quali.sim.s, quali.sim.v), 0.02)
+        }
+        assertEquals(HotLapSession.Phase.BETWEEN_ATTEMPTS, quali.phase)
+        val qualiLap1Ghost = quali.previousLapGhost
+        assertNotNull("Qualifying Attempt 1 recorded as ghost", qualiLap1Ghost)
+        assertEquals(quali.laps[0].time, qualiLap1Ghost!!.lapTime, 1e-6)
+
+        quali.startNextAttempt() // Attempt 2
+        assertEquals("Attempt 2 retains Attempt 1 ghost", qualiLap1Ghost.lapTime, quali.previousLapGhost!!.lapTime, 1e-9)
+        while (quali.approaching) quali.step(0.0, 0.02)
+        // Force an off-track void on Attempt 2
+        quali.sim.lat = g.halfWidth + 2.5
+        quali.step(0.0, 0.02)
+        assertEquals(HotLapSession.Phase.BETWEEN_ATTEMPTS, quali.phase)
+        quali.startNextAttempt() // Attempt 3
+        assertEquals("Voided Attempt 2 keeps Attempt 1's completed lap ghost for Attempt 3", qualiLap1Ghost.lapTime, quali.previousLapGhost!!.lapTime, 1e-9)
     }
 }

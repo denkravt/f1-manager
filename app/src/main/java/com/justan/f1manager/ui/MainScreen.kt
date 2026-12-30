@@ -269,7 +269,7 @@ private fun NextStepBlock(c: GameController, s: CareerState) {
                 }
                 VSpace(4.dp)
                 Text(
-                    "Practice is optional (5:00, 1 dev point per lap). Qualifying is next either way.",
+                    "Practice is optional (3 laps, 1 dev point per lap). Qualifying is next either way.",
                     fontSize = 11.sp, color = InkSoft
                 )
             }
@@ -361,7 +361,7 @@ private fun WeekendCard(c: GameController, s: CareerState) {
                 VSpace(8.dp)
                 SessionRow(
                     title = "Practice",
-                    subtitle = "Optional · 5:00 hot laps · 1 dev pt per lap",
+                    subtitle = "Optional · 3 hot laps · 1 dev pt per lap",
                     status = if (s.practiceDone) "Best ${HotLapSession.formatLap(s.practiceBest)} · ${s.practiceLapsDone} laps · +${s.practiceLapsDone} pts" else "Not run",
                     buttonText = if (s.practiceDone) "Done ✓" else "Start",
                     enabled = !s.practiceDone,

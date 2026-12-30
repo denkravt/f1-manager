@@ -615,9 +615,8 @@ fun PlayScreen(
             mode = spec.mode,
             track = spec.track,
             perf = spec.perf,
-            timeLimitSec = GameData.PRACTICE_SECONDS,
             attempts = GameData.QUALI_ATTEMPTS,
-            totalLaps = GameData.RACE_LAPS,
+            totalLaps = if (spec.mode == SessionMode.PRACTICE) GameData.PRACTICE_LAPS else GameData.RACE_LAPS,
             raceOpponents = spec.raceOpponents,
             gridOrder = spec.grid,
             playerGridPos = spec.playerGridPos,
@@ -761,7 +760,7 @@ fun PlayScreen(
                                 for (k in 0..1) {
                                     val b = world.totalLen * (k + 1) / 3.0
                                     if (before < b && sim.s >= b) {
-                                        val ref = world.refAt(session.useFlying(), b)
+                                        val ref = session.previousLapGhost?.timeAtS(b) ?: world.refAt(session.useFlying(), b)
                                         val d = session.lapClock - ref
                                         sectorPop = Popup("S${k + 1}", fmtLap(session.lapClock), fmtDelta(d), d <= 0.0)
                                         sectorLeft = 2.4f
@@ -914,10 +913,12 @@ fun PlayScreen(
     val running = session.phase == HotLapSession.Phase.RUNNING
     val started = session.started
     val flying = session.useFlying()
-    val expectedLap = world.refAt(flying, world.totalLen)
-    val liveDelta = if (running && started) session.lapClock - world.refAt(flying, sim.s) else 0.0
+    val prevGhost = session.previousLapGhost
+    val expectedLap = prevGhost?.lapTime ?: world.refAt(flying, world.totalLen)
+    val refAtNow = prevGhost?.timeAtS(sim.s) ?: world.refAt(flying, sim.s)
+    val liveDelta = if (running && started) session.lapClock - refAtNow else 0.0
     val projected = expectedLap + liveDelta
-    val pacePos = pacePosition(expectedLap, projected)
+    val pacePos = pacePosition(world.refAt(flying, world.totalLen), world.refAt(flying, world.totalLen) + (if (running && started) session.lapClock - world.refAt(flying, sim.s) else 0.0))
     val viewSd = viewS
     val viewLatd = viewLat
     val viewVd = viewV
@@ -1139,21 +1140,35 @@ fun PlayScreen(
                 }
             }
 
-            // Translucent cyan Pace / Ghost F1 car on track during Practice & Qualifying hot laps
-            // (matches LapRatFullLap: lets you visually read braking points, corner speed & delta live on track!)
-            if (spec.mode != SessionMode.RACE && started && running && session.lapClock > 0.02) {
+            // Translucent cyan Ghost F1 car on track during Practice & Qualifying hot laps:
+            // Lap 1 = Reference Pace Car; once >= 1 lap has been completed, switches to the player's previous lap attempt!
+            if (spec.mode != SessionMode.RACE && started && running) {
                 val rotRad = Math.toRadians(rotDeg.toDouble())
                 val cosR = cos(rotRad)
                 val sinR = sin(rotRad)
-                val paceLapClock = session.lapClock - (session.elapsed - viewElapsed)
-                val paceS = world.paceSAt(flying, paceLapClock.coerceAtLeast(0.0))
-                val (paceX, paceY) = geom.carPoint(paceS, 0.0)
-                val dx = paceX - rearWorldX
-                val dy = paceY - rearWorldY
+                val ghostClock = (session.lapClock - (session.elapsed - viewElapsed)).coerceAtLeast(0.0)
+                val ghostX: Double
+                val ghostY: Double
+                val ghostHead: Double
+                if (prevGhost != null) {
+                    val pose = prevGhost.poseAt(ghostClock)
+                    val pt = geom.carPoint(pose.s, pose.lat)
+                    ghostX = pt.first
+                    ghostY = pt.second
+                    ghostHead = pose.heading
+                } else {
+                    val paceS = world.paceSAt(flying, ghostClock)
+                    val pt = geom.carPoint(paceS, 0.0)
+                    ghostX = pt.first
+                    ghostY = pt.second
+                    ghostHead = geom.lineHeadingAt(paceS)
+                }
+                val dx = ghostX - rearWorldX
+                val dy = ghostY - rearWorldY
                 if (dx * dx + dy * dy <= 280.0 * 280.0) {
                     val gx = (rearScreenX + (dx * cosR - dy * sinR) * camScale).toFloat()
                     val gy = (rearScreenY + (dx * sinR + dy * cosR) * camScale).toFloat()
-                    var relH = geom.lineHeadingAt(paceS) - head
+                    var relH = ghostHead - head
                     while (relH > Math.PI) relH -= 2.0 * Math.PI
                     while (relH < -Math.PI) relH += 2.0 * Math.PI
                     rotate(Math.toDegrees(relH).toFloat(), pivot = Offset(gx, gy)) {
@@ -1208,7 +1223,7 @@ fun PlayScreen(
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 RoundBtn("✕") { showAbort = true }
-                if (spec.mode == SessionMode.QUALIFYING && running) {
+                if (spec.mode != SessionMode.RACE && running) {
                     RoundBtn("↻") {
                         session.beginAttempt()
                         resetForAttempt()
@@ -1409,7 +1424,7 @@ fun PlayScreen(
                         Column {
                             Label(
                                 when {
-                                    spec.mode == SessionMode.PRACTICE -> "LAP FAILED · PRACTICE (${clockText(session.timeLeft)} LEFT)"
+                                    spec.mode == SessionMode.PRACTICE -> "LAP FAILED · PRACTICE ${min(session.laps.size + 1, session.totalLaps)} OF ${session.totalLaps}"
                                     voided -> "LAP FAILED · QUALIFYING ${session.attemptIndex + 1} OF ${session.attempts}"
                                     else -> "Qualifying · lap ${session.attemptIndex + 1} of ${session.attempts}"
                                 },
@@ -1483,7 +1498,7 @@ fun PlayScreen(
                                 spec.mode == SessionMode.RACE && session.crashed -> "Crashed out — DNF"
                                 spec.mode == SessionMode.RACE -> "Race complete"
                                 spec.mode == SessionMode.PRACTICE && session.crashed -> "Crashed out"
-                                spec.mode == SessionMode.PRACTICE -> "Chequered flag"
+                                spec.mode == SessionMode.PRACTICE -> "Practice complete"
                                 session.crashed && session.laps.isEmpty() -> "Qualifying complete"
                                 else -> "Qualifying complete"
                             }
@@ -1526,7 +1541,7 @@ fun PlayScreen(
                                     spec.mode == SessionMode.QUALIFYING ->
                                         "Your best lap sets the grid. Every completed lap earns a development point."
                                     spec.mode == SessionMode.PRACTICE ->
-                                        "Every completed lap earns a development point. The session clock does not wait."
+                                        "Every completed lap earns a development point."
                                     else ->
                                         "Every completed lap earns a development point. Overtakes are added automatically when you close the gap."
                                 },
@@ -2072,13 +2087,14 @@ private fun DriverCard(
     modifier: Modifier = Modifier
 ) {
     val modeTag = when (spec.mode) {
-        SessionMode.PRACTICE -> "PRAC ${clockText(session.timeLeft)}"
+        SessionMode.PRACTICE -> "PRAC ${min(session.laps.size + 1, session.totalLaps)}/${session.totalLaps}"
         SessionMode.QUALIFYING -> "Q ${session.attemptIndex + 1}/${session.attempts}"
         SessionMode.RACE -> "LAP ${min(session.laps.size + 1, session.totalLaps)}/${session.totalLaps}"
     }
     val gear = sim.gear
-    val headline = when (spec.mode) {
-        SessionMode.RACE -> "P$livePos · Race"
+    val headline = when {
+        spec.mode == SessionMode.RACE -> "P$livePos · Race"
+        session.previousLapGhost != null -> "vs Prev lap"
         else -> "vs Pace car"
     }
     val colLF = tyreChipColor(sim.tyreGrip[0])

@@ -97,7 +97,7 @@ object GameData {
     const val COST_CAP_M = 215.0           // 2026 F1 operational cost cap ($215M)
     const val OPS_COST_PER_RACE_M = 7.2    // running the team for one weekend (inside cost cap)
     const val DEV_POINTS_PER_LAP = 1
-    const val PRACTICE_SECONDS = 300.0
+    const val PRACTICE_LAPS = 3
     const val QUALI_ATTEMPTS = 3
     const val RACE_LAPS = 5
     const val TRACK_LIMIT_PENALTY_SEC = 3.0

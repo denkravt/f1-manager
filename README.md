@@ -13,7 +13,7 @@ An offline Android racing-management game built around the real 2026 Formula 1 s
   - **Career** — 23-round season. Practice, qualify and race each Grand Prix whenever you like. Nothing is gated by the real-world calendar. Season rollover into 2027 keeps your team.
   - **2026 Live Season** — one-off practice, qualifying and race events at each real 2026 Grand Prix weekend, with per-round personal bests saved.
 - **Weekend format** (same mechanics in both modes)
-  - **Practice** — optional 5:00 of flying hot laps. Track limits are not policed. 1 development point per completed lap.
+  - **Practice** — optional 3 flying hot laps. Track limits are not policed. 1 development point per completed lap.
   - **Qualifying** — best of 3 separate flying hot laps (you cross the line at speed, not from a standstill). Any track-limits breach voids the lap. 1 development point per completed lap; your best valid time sets the grid.
   - **Race** — 5 laps from a standing start on your qualifying position. 1 development point per completed lap, top-10 championship points (25-18-15-12-10-8-6-4-2-1), automatic overtakes when your cumulative time closes on the car ahead. Every third off-track adds a 3.0 s penalty to your final race time — a rival who finished within 3 s of you will beat you in the classification.
 - **Driving (Lap Rat-style)** — real circuit maps, heading-up top-down camera, one thumb.
@@ -63,9 +63,13 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.17.1-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.18.0-debug.apk`.
 
 ## Changelog
+
+- **1.18.0** — 3-lap Practice format & previous-lap Ghost Car replay:
+  - **3-lap Practice sessions**: replaced the 5-minute countdown timer in Practice with 3 continuous flying hot laps (`PRAC 1/3 → 3/3`, track limits still unpoliced, 1 development point per completed lap) across Career, 2026 Live Season, HUD cards, and rules screens.
+  - **Ghost Car switches to your previous lap attempt**: `HotLapSession` now records your full driving trajectory (`GhostLap`: exact track progression, lateral racing-line offset, and car heading at 25 Hz with 120 Hz interpolation); on your first lap the ghost car is the reference Pace Car (`vs Pace car`), and once you complete at least one lap in Practice or Qualifying, the on-track ghost car, live delta badge/bar, and sector deltas automatically switch to your most recently completed lap attempt (`vs Prev lap`). 44 JVM unit tests pass.
 
 - **1.17.1** — Compact bottom-left telemetry card & clear car viewport:
   - **Smaller `DriverCard` tucked into the left verge**: narrowed the bottom-left HUD card from `172.dp` to `132.dp` (matching the compact top-right `TrackPanel`), tightened vertical padding, typography (`20.sp` gear, `26.sp` speed, `13.5.sp` lap timer), and `18×13.dp` wheel chips (cutting card height by ~40%), and centered the car anchor at `50%` width / `69%` height so the bottom-left panel never overlaps or cuts off the car even on narrow phone screens. 43 JVM unit tests pass.

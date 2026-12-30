@@ -171,10 +171,10 @@ fun LiveRoundScreen(c: GameController, roundIdx: Int) {
         VSpace(12.dp)
         LiveEventCard(
             title = "Practice",
-            subtitle = "5:00 of hot laps",
+            subtitle = "3 flying hot laps",
             status = if (best != null && best.practiceBest > 0) "Best lap ${HotLapSession.formatLap(best.practiceBest)}" else "No lap set yet",
             button = "Start practice",
-            tag = "Hot laps",
+            tag = "3 laps",
             primary = true
         ) { c.startLiveSession(SessionMode.PRACTICE, roundIdx) }
         VSpace(12.dp)
