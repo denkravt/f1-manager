@@ -12,8 +12,8 @@ android {
         applicationId = "com.justan.f1manager"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.13.1"
+        versionCode = 22
+        versionName = "1.14.0"
     }
 
     buildFeatures { compose = true }

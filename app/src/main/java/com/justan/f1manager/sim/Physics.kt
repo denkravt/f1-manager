@@ -288,9 +288,10 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
         // Rear breakaway comes from EITHER greedy low-gear throttle while cornering OR staying on
         // throttle when already over the corner's lateral grip limit (like T11 in LapRatSample)
-        val latLoadGate = ((rearLatRatio - 0.12) / 0.22).coerceIn(0.0, 1.0)
-        val cornerGate = max(latLoadGate, ((abs(yaw) - 0.05) / 0.08).coerceIn(0.0, 1.0))
-        val torqueSpin = if (cornerActive) {
+        val latLoadGate = ((rearLatRatio - 0.16) / 0.22).coerceIn(0.0, 1.0)
+        val cornerGate = max(latLoadGate, ((abs(yaw) - 0.095) / 0.09).coerceIn(0.0, 1.0))
+        val realCornerForTorque = abs(kHere) > 0.0085 || abs(yaw) > 0.11
+        val torqueSpin = if (cornerActive && realCornerForTorque) {
             ((throttle - 0.78) / 0.22).coerceIn(0.0, 1.0) * (lowGear * 1.95).coerceIn(0.0, 1.0) * cornerGate
         } else 0.0
         val circleSpin = if (cornerActive && throttle > 0.25) {
@@ -313,11 +314,11 @@ class CarSim(val track: Track, val perf: CarPerf) {
             0.0 // locked front tyres slide purely along the travel vector with zero lateral steering bite
         } else {
             // Forward weight transfer onto the front tyres offsets friction-circle loss during light/medium
-            // trail-braking (+3% bite around 30% brake, ~90% at threshold), while pinning throttle mid-corner
-            // pushes the nose wide via rear-axle drive bias
-            val trailFactor = (1.0 + 0.05 * sin(Math.PI * uxFront) - 0.14 * uxFront * uxFront).coerceIn(0.75, 1.04)
-            val powerPush = if (cornerActive && throttle > 0.35) {
-                1.0 - 0.075 * ((throttle - 0.35) / 0.65).coerceIn(0.0, 1.0) * rearLatRatio.coerceIn(0.0, 1.15)
+            // trail-braking (+4% bite around 30% brake), while getting on throttle mid-corner / exit
+            // shifts weight off the nose so the exit arc naturally opens wide (like 00:07 in Lap Rat!)
+            val trailFactor = (1.0 + 0.06 * sin(Math.PI * uxFront) - 0.14 * uxFront * uxFront).coerceIn(0.75, 1.05)
+            val powerPush = if (cornerActive && throttle > 0.56) {
+                1.0 - 0.12 * ((throttle - 0.56) / 0.44).coerceIn(0.0, 1.0) * rearLatRatio.coerceIn(0.25, 1.15)
             } else 1.0
             frontPeak * trailFactor * powerPush
         }
@@ -331,46 +332,82 @@ class CarSim(val track: Track, val perf: CarPerf) {
                 (1.0 - rearSpinLoss) * (1.0 - 0.42 * brakeOver) * (if (spinning) 0.55 else 1.0)
         val rearLatCap = rearPeak * rearLatFactor.coerceIn(0.05, 1.0)
 
-        // ---- auto-steer controller (inverse-Pacejka tyre demand + automatic opposite lock) -------
+        // ---- auto-steer controller ("guide, not a rail": only holds the line at v <= vIdeal) -----
         val lookahead = (4.2 + 0.18 * v).coerceIn(4.2, 20.0)
         val kNear = geom.lineCurvAt(s + 0.024 * v)
         val kFar = geom.lineCurvAt(s + 0.072 * v)
         val kAhead = 0.78 * kNear + 0.22 * kFar
-        // Soft-saturate rejoin merge angle (~2.6-4.2 deg max) and ease off while tyres are loaded
-        // in a corner so an oversped slow corner plows naturally wide instead of yanking back mid-turn!
-        val cornerLoadFrac = (abs(kAhead) * v * v / max(gripBase, 1.0)).coerceIn(0.0, 1.45)
-        val rejoinEase = (1.0 - 0.68 * ((cornerLoadFrac - 0.50).coerceAtLeast(0.0) / 0.65)).coerceIn(0.20, 1.0)
-        val maxMergeAngle = ((0.080 - 0.00036 * v).coerceIn(0.045, 0.074) * rejoinEase).coerceAtLeast(0.016)
-        val rawGammaDes = -0.54 * lat / lookahead
-        val gammaDes = maxMergeAngle * tanh(rawGammaDes / maxMergeAngle)
-        val maxKRejoin = (10.5 * rejoinEase) / max(v * v, 25.0)
-        val kRejoin = (((gammaDes - gamma) * 2.15) / lookahead).coerceIn(-maxKRejoin, maxKRejoin)
+        val absKAhead = abs(kAhead)
+
+        // Exact ideal speed squared for the upcoming curvature: you can only hold the cyan line if
+        // you are at or below vIdeal; going faster opens your turning radius proportional to (v/vIdeal)^2!
+        val gm = perf.grip * track.gripScale
+        val vIdeal2 = if (absKAhead <= 1e-4) {
+            perf.topSpeed * perf.topSpeed * 2.0
+        } else {
+            val cIdeal = 0.915
+            val qa = absKAhead * CarPerf.AERO_LAT_B
+            val qb = absKAhead - cIdeal * (gm * CarPerf.AERO_LAT_B + CarPerf.AERO_LAT_A)
+            val disc = (qb * qb + 4.0 * qa * cIdeal * gm).coerceAtLeast(0.0)
+            ((-qb + sqrt(disc)) / (2.0 * qa)).coerceAtLeast(16.0)
+        }
+        val v2 = v * v
+        val overSpeed2 = v2 / max(vIdeal2, 1.0)
+
+        // Loose Lap Rat suggestion merge (~1.1-1.6 deg max merge angle on straights, gliding back
+        // over ~200-260 m), with ZERO inward magnetic pull whenever v > vIdeal or powering out!
+        val surfAvg = 0.5 * (surfL + surfR)
+        val baseMergeAngle = (0.030 - 0.00010 * v).coerceIn(0.018, 0.028)
+        val rawGammaDes = -0.42 * lat / lookahead
+        val gammaDes = baseMergeAngle * tanh(rawGammaDes / baseMergeAngle)
+        val maxKRejoin = (5.6 * surfAvg * surfAvg) / max(v2, 25.0)
+        var kRejoin = (((gammaDes - gamma) * 1.85) / lookahead).coerceIn(-maxKRejoin, maxKRejoin)
+        if (absKAhead > 0.0012 && kRejoin * kAhead > 0.0) {
+            val excess = (overSpeed2 - 1.01).coerceAtLeast(0.0)
+            val powerPushOut = if (throttle > 0.56) ((throttle - 0.56) / 0.44) * 0.90 else 0.0
+            val inwardAllow = (1.0 - 5.5 * excess - powerPushOut).coerceIn(0.0, 1.0)
+            kRejoin *= inwardAllow
+        }
         val kCmd = kAhead + kRejoin
+
+        // Steering lateral-G budget saturates right above vIdeal2 so carrying excess speed naturally
+        // widens the car's arc across the asphalt even before full tyre breakaway!
+        val vSteer2 = if (v2 <= vIdeal2) {
+            v2
+        } else {
+            vIdeal2 + 0.28 * (v2 - vIdeal2)
+        }
+        val kEff = kCmd * (vSteer2 / max(v2, 1.0))
 
         val vx = v * cos(yaw)
         val vy = -v * sin(yaw) // yaw > 0 => nose right of velocity => velocity slides left in body frame
         val vxSafe = max(abs(vx), 3.0)
         val frontVelAngle = atan2(vy + A_FRONT * yawVel, vxSafe)
 
-        val rearForceNorm = (WR_STATIC * v * v * kCmd) / max(rearLatCap, 1.0)
+        val rearForceNorm = (WR_STATIC * vSteer2 * kCmd) / max(rearLatCap, 1.0)
         val yawSteady = alphaForNormalizedForce(rearForceNorm.coerceIn(-0.92, 0.92), PEAK_ALPHA_REAR) -
-                (B_REAR * kCmd).coerceIn(-0.32, 0.32)
+                (B_REAR * kEff).coerceIn(-0.32, 0.32)
         val yawOver = yaw - yawSteady
         val isOversteer = abs(yaw) > 0.11 && yaw * yawOver > 0.0 && abs(yawOver) > 0.03
 
         val steerRaw = if (locked) {
             steer // locked front wheels cannot steer the car
-        } else if (v < 4.5) {
+        } else if (v < 4.5 && abs(yaw) < 0.8) {
             atan(WHEELBASE * kCmd)
-        } else if (spinning) {
+        } else if (spinning || abs(yaw) > 1.15) {
             frontVelAngle.coerceIn(-STEER_LOCK, STEER_LOCK)
         } else {
-            // Exact front wheel angle to generate WF_STATIC * v^2 * kCmd on the front tyres; pushing
-            // past peak slip scrubs front grip so overspeeding / greedy throttle washes wide until eased!
-            val frontForceNorm = (WF_STATIC * v * v * kCmd) / max(frontLatCap, 1.0)
-            val overFront = (abs(frontForceNorm) - 0.98).coerceAtLeast(0.0)
-            val alphaDes = alphaForNormalizedForce(frontForceNorm.coerceIn(-0.98, 0.98), PEAK_ALPHA_FRONT) +
-                    sign(frontForceNorm) * PEAK_ALPHA_FRONT * (1.90 * overFront).coerceAtMost(2.05)
+            // Compute base front slip against neutral coasting front load in corners so weight transfer
+            // (trail-braking nose bite vs on-throttle push) genuinely tightens or widens the line, while
+            // keeping straightaway standing launches yaw-balanced!
+            val cornerBlend = ((rearLatRatio - 0.10) / 0.20).coerceIn(0.0, 1.0)
+            val wfRef = wf + (WF_STATIC * 0.985 - wf) * cornerBlend
+            val frontNeutralCap = (gripBase * wfRef * 0.5 * (surfL + surfR)).coerceAtLeast(1.0)
+            val frontDemandNorm = (WF_STATIC * vSteer2 * kCmd) / frontNeutralCap
+            val trueFrontNorm = (WF_STATIC * v2 * kCmd) / max(frontLatCap, 1.0)
+            val overFront = (abs(trueFrontNorm) - 1.00).coerceAtLeast(0.0)
+            val alphaDes = alphaForNormalizedForce(frontDemandNorm.coerceIn(-0.97, 0.97), PEAK_ALPHA_FRONT) +
+                    sign(kCmd) * PEAK_ALPHA_FRONT * (1.75 * overFront).coerceAtMost(2.00)
             val counterGain = if (abuse > 0.12) 0.16 else 0.62
             val counterSteer = if (isOversteer) {
                 -counterGain * (yawOver - 0.03 * sign(yawOver)) - 0.14 * (yawVel - rPath)

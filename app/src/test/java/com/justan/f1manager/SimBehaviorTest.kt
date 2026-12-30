@@ -908,9 +908,9 @@ class SimBehaviorTest {
             pinnedLostControl || maxPinnedLat > maxModLat + 1.2
         )
 
-        // 3. Running 3.0 m wide off the racing line merges back gradually over ~90-140 m at a shallow angle
+        // 3. Running 3.0 m wide off the racing line merges back as a loose guide over ~190-260 m at a ~2 deg angle
         val monza = TrackCache.get(GameData.circuitById["italy"]!!)
-        val s0 = straightStart(monza, need = 150)
+        val s0 = straightStart(monza, need = 220)
         val rejoin = CarSim(monza, CarPerf.BASE).apply {
             s = s0
             v = 50.0 // 180 kph corner-exit speed
@@ -919,9 +919,10 @@ class SimBehaviorTest {
         }
         var distTravelled = 0.0
         var latAt35m = Double.NaN
+        var latAt120m = Double.NaN
         var maxMergeAngle = 0.0
         var minLat = 3.0
-        while (distTravelled < 145.0 && !rejoin.pendingCrash) {
+        while (distTravelled < 260.0 && !rejoin.pendingCrash) {
             val prevS = rejoin.s
             rejoin.step(0.60, 0.01)
             var ds = rejoin.s - prevS
@@ -929,15 +930,64 @@ class SimBehaviorTest {
             distTravelled += ds
             maxMergeAngle = maxOf(maxMergeAngle, abs(rejoin.gamma))
             minLat = minOf(minLat, rejoin.lat)
-            if (latAt35m.isNaN() && distTravelled >= 35.0) {
-                latAt35m = rejoin.lat
-            }
+            if (latAt35m.isNaN() && distTravelled >= 35.0) latAt35m = rejoin.lat
+            if (latAt120m.isNaN() && distTravelled >= 120.0) latAt120m = rejoin.lat
         }
-        println("line rejoin: lat@35m=${"%.2f".format(latAt35m)}m finalLat@145m=${"%.2f".format(rejoin.lat)}m maxMergeDeg=${"%.2f".format(Math.toDegrees(maxMergeAngle))}")
-        assertTrue("does not snap back onto line within 35 m (lat@35m=${"%.2f".format(latAt35m)})", latAt35m > 1.15)
-        assertTrue("rejoin merge angle stays shallow and smooth (maxDeg=${"%.2f".format(Math.toDegrees(maxMergeAngle))})", maxMergeAngle < 0.095)
-        assertTrue("smoothly rejoins racing line by ~145 m (finalLat=${"%.2f".format(rejoin.lat)})", abs(rejoin.lat) < 0.45)
-        assertTrue("critically damped rejoin does not overshoot past the line (minLat=${"%.2f".format(minLat)})", minLat > -0.15)
+        println("line guide rejoin: lat@35m=${"%.2f".format(latAt35m)}m lat@120m=${"%.2f".format(latAt120m)}m finalLat@260m=${"%.2f".format(rejoin.lat)}m maxMergeDeg=${"%.2f".format(Math.toDegrees(maxMergeAngle))}")
+        assertTrue("stays wide at 35 m — no magnetic snap (lat@35m=${"%.2f".format(latAt35m)})", latAt35m > 1.80)
+        assertTrue("still drifting back gradually at 120 m like Lap Rat (lat@120m=${"%.2f".format(latAt120m)})", latAt120m > 0.45)
+        assertTrue("rejoin merge angle stays very shallow (<3.2 deg, got ${"%.2f".format(Math.toDegrees(maxMergeAngle))})", maxMergeAngle < 0.056)
+        assertTrue("eventually blends back near racing line by ~260 m (finalLat=${"%.2f".format(rejoin.lat)})", abs(rejoin.lat) < 0.55)
+        assertTrue("overdamped rejoin never overshoots past the line (minLat=${"%.2f".format(minLat)})", minLat > -0.12)
+    }
+
+    @Test
+    fun racingLineActsAsAGuideSoAnyOverspeedRunsProgressivelyWide() {
+        val spain = TrackCache.get(GameData.circuitById["spain"]!!)
+        val prof = ReferenceDriver.speedProfile(spain, CarPerf.BASE)
+        val g = spain.geom
+        val corner = g.corners.first { c ->
+            val vApex = g.interp(prof, c.apexS)
+            vApex in 26.0..58.0 && (c.exitS - c.entryS) >= 45.0
+        }
+        val entryS = corner.entryS
+        val idealEntryV = g.interp(prof, entryS)
+
+        // 1. Slow speed (85% of ideal) and Perfect speed (100% of ideal) stay right on the cyan racing line
+        val slow = CarSim(spain, CarPerf.BASE).apply { s = entryS; v = idealEntryV * 0.85; primeForFlyingStart() }
+        val ideal = CarSim(spain, CarPerf.BASE).apply { s = entryS; v = idealEntryV; primeForFlyingStart() }
+        // 2. Mildly too fast (+11% speed, coasting — no spin/lockup!) must deviate noticeably wide of the cyan line
+        val mildFast = CarSim(spain, CarPerf.BASE).apply { s = entryS; v = idealEntryV * 1.11; primeForFlyingStart() }
+        // 3. Much too fast (+24% speed, coasting) must open onto an even wider arc!
+        val veryFast = CarSim(spain, CarPerf.BASE).apply { s = entryS; v = idealEntryV * 1.24; primeForFlyingStart() }
+
+        var maxSlowOut = 0.0
+        var maxIdealOut = 0.0
+        var maxMildOut = 0.0
+        var maxVeryOut = 0.0
+
+        repeat(150) {
+            slow.step(ReferenceDriver.controlTarget(spain, g.interp(prof, slow.s) * 0.85, slow.s, slow.v), 0.01)
+            ideal.step(ReferenceDriver.control(spain, prof, ideal.s, ideal.v), 0.01)
+            if (!mildFast.pendingCrash) mildFast.step(0.0, 0.01)
+            if (!veryFast.pendingCrash) veryFast.step(0.0, 0.01)
+
+            maxSlowOut = maxOf(maxSlowOut, -slow.lat * corner.dir)
+            maxIdealOut = maxOf(maxIdealOut, -ideal.lat * corner.dir)
+            maxMildOut = maxOf(maxMildOut, -mildFast.lat * corner.dir)
+            maxVeryOut = maxOf(maxVeryOut, -veryFast.lat * corner.dir)
+        }
+        println("guide vs speed (Madrid T${corner.num}): slowOut=${"%.2f".format(maxSlowOut)}m idealOut=${"%.2f".format(maxIdealOut)}m +11%Out=${"%.2f".format(maxMildOut)}m +24%Out=${"%.2f".format(maxVeryOut)}m")
+        assertTrue("going slower than ideal stays on the racing line (slowOut=${"%.2f".format(maxSlowOut)})", maxSlowOut < 0.85)
+        assertTrue("going the ideal speed stays on the racing line (idealOut=${"%.2f".format(maxIdealOut)})", maxIdealOut < 1.05)
+        assertTrue(
+            "going mildly faster (+11%) than ideal deviates wide off the racing line (+11%Out=${"%.2f".format(maxMildOut)} vs ideal=${"%.2f".format(maxIdealOut)})",
+            maxMildOut > maxIdealOut + 0.95
+        )
+        assertTrue(
+            "going much faster (+24%) opens the arc even wider (+24%Out=${"%.2f".format(maxVeryOut)} vs +11%Out=${"%.2f".format(maxMildOut)})",
+            veryFast.pendingCrash || maxVeryOut > maxMildOut + 1.0
+        )
     }
 
     @Test

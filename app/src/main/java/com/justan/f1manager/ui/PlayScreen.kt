@@ -1016,8 +1016,8 @@ fun PlayScreen(
                 }
                 // kerbs
                 for (c in world.curbs) drawLine(c.color, Offset(c.x1, c.y1), Offset(c.x2, c.y2), strokeWidth = c.w, cap = StrokeCap.Butt)
-                // racing line
-                drawPath(world.line, MapLine.copy(alpha = 0.85f), style = Stroke(0.32f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                // racing line (subtle painted guide, not a rail)
+                drawPath(world.line, MapLine.copy(alpha = 0.72f), style = Stroke(0.26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 // persistent world-space per-tyre asphalt skid marks (LF, RF, LR, RR)
                 val sc = skidTrail.count
                 if (sc > 0) {

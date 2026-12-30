@@ -63,9 +63,13 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.13.1-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.14.0-debug.apk`.
 
 ## Changelog
+
+- **1.14.0** — Racing line reworked as a true speed-dependent guide (not a rail):
+  - **Only holds the cyan line at or below ideal speed (`v ≤ vIdeal`)**: previously, inverse-Pacejka auto-steer scaled front slip demand with `v² / frontLatCap`, automatically adding extra steering angle to keep the car pinned to the cyan line all the way up to 98% tyre collapse and cancelling out weight transfer below the limit. Steering lateral-G demand now saturates at the curve's ideal cornering speed `vIdeal` against neutral coasting front load — so driving at the right speed (or slower) hugs the cyan line cleanly, while carrying even `+5–15%` excess speed or accelerating hard out of an apex (`>56%` throttle) smoothly and progressively opens your turning radius wide across the asphalt toward the outside kerb, even while the tyres are still green/yellow (matching Lap Rat).
+  - **Zero inward magnetic pull while overspeeding + ~1.4° loose straightaway suggestion**: inward rejoin curvature (`kRejoin`) is completely suppressed whenever `v > vIdeal` or powering through a bend so the controller never fights a wide arc back onto the line mid-corner, and straightaway return merge angle is softened to `~1.1°–1.6°` (`~200–260 m` gradual blend), with lighter painted guide-line styling. 40 JVM unit tests pass.
 
 - **1.13.1** — Authentic slow-corner front-wheel steering & understeer plow, Frenet curvilinear cornering, rear-axle visual pivot & tuned 2026 F1 car scale:
   - **Eliminated center-pinned slow-corner steering**: added exact Frenet-Serret curvilinear arc scaling (`1 - k·lat`) so running wide onto the longer outside radius of a tight slow corner no longer swings the car around the bend on a radial spoke; modeled 2026 active-aero saturating downforce (`aeroGripAt(v)`) so slow hairpins sit at realistic `~1.7–2.0g` mechanical grip (`55–90 kph`) while medium/fast corners still require lifting/modulation; and sharpened post-peak front Pacejka slip falloff (`46%` kinetic tail, `STEER_RATE = 8.2 rad/s`, `LF`/`RF` understeer chip & skid telemetry + scrub smoke/audio) so entering a slow corner too fast saturates the front tyres and plows wide tangentially toward the outside kerb/runoff until speed is bled off.
