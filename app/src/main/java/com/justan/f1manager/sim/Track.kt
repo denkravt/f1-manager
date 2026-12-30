@@ -554,11 +554,13 @@ object ReferenceDriver {
 
     private val solvedPerfCache = HashMap<String, CarPerf>()
     private val standingCumCache = HashMap<String, DoubleArray>()
+    private val flyingCumCache = HashMap<String, DoubleArray>()
 
     @Synchronized
     fun clearCaches() {
         solvedPerfCache.clear()
         standingCumCache.clear()
+        flyingCumCache.clear()
     }
 
     /** Fast analytical lap-time estimate directly from the speed profile (~0.02 ms, no CarSim stepping). */
@@ -618,13 +620,60 @@ object ReferenceDriver {
         return out
     }
 
-    /** Cumulative time by sample index for a flying lap at the reference driver's speed profile (size n+1, seconds). */
-    fun flyingCumTimes(track: Track, perf: CarPerf): DoubleArray {
+    /**
+     * Cumulative time by sample index for a real physics-stepped flying lap (size n+1, seconds).
+     * Steps an actual [CarSim] starting at [handoverSpeed] so the on-track Pace Car ghost and live
+     * delta obey real F1 engine acceleration, gear shifts, traction limits, and aero drag!
+     */
+    fun flyingCumTimes(track: Track, perf: CarPerf, maxTime: Double = 500.0): DoubleArray {
+        val key = "${track.def.id}|${"%.4f".format(track.gripScale)}|${"%.4f".format(perf.topSpeed)}|${"%.4f".format(perf.accel)}|${"%.4f".format(perf.brake)}|${"%.4f".format(perf.grip)}"
+        synchronized(this) {
+            flyingCumCache[key]?.let { return it }
+        }
         val g = track.geom
+        val n = g.n
+        val out = DoubleArray(n + 1)
         val profile = speedProfile(track, perf)
-        val out = DoubleArray(g.n + 1)
-        for (i in 0 until g.n) {
-            out[i + 1] = out[i] + g.ds / max(profile[i], 4.0)
+        val sim = CarSim(track, perf)
+        sim.telemetryEnabled = false
+        sim.v = handoverSpeed(track, perf)
+        sim.primeForFlyingStart()
+        val dt = 0.01
+        var t = 0.0
+        var idx = 1
+        var ok = false
+        while (t < maxTime && idx <= n) {
+            val input = control(track, perf, profile, sim.s, sim.v)
+            sim.step(input, dt)
+            t += dt
+            if (sim.pendingCrash) break
+            if (sim.lapCrossed) {
+                val tCross = t - sim.s / max(sim.v, 1.0)
+                while (idx <= n) { out[idx] = tCross; idx++ }
+                ok = true
+                break
+            }
+            while (idx <= n - 1 && sim.s >= idx * g.ds) {
+                out[idx] = t - (sim.s - idx * g.ds) / max(sim.v, 1.0)
+                idx++
+            }
+        }
+        if (!ok) {
+            // analytical fallback with forward-acceleration limiting
+            val vFwd = profile.copyOf()
+            repeat(2) {
+                for (i in 0 until n) {
+                    val nxt = (i + 1) % n
+                    val vCur = vFwd[i]
+                    val netAcc = (perf.accelAt(vCur) - perf.dragAt(vCur)).coerceAtLeast(0.5)
+                    val vAllow = sqrt(vCur * vCur + 2.0 * netAcc * g.ds).coerceAtMost(perf.topSpeed)
+                    if (vAllow < vFwd[nxt]) vFwd[nxt] = vAllow
+                }
+            }
+            for (i in 0 until n) out[i + 1] = out[i] + g.ds / max(vFwd[i], 4.0)
+        }
+        synchronized(this) {
+            flyingCumCache[key] = out
         }
         return out
     }

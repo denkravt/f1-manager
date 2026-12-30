@@ -242,11 +242,11 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val brake = (-input).coerceIn(0.0, 1.0)
 
         // Downforce-scaled brake lock threshold: high-speed aero supports harder initial braking
-        // (~86% at 320 kph), tapering to ~79% as speed & downforce bleed off so you must trail-brake
+        // (~89% at 320 kph), tapering to ~79% at low speed, and unlocking promptly below 75%
         val speedFrac = (v / perf.topSpeed).coerceIn(0.0, 1.0)
-        val lockThresh = BRAKE_LOCK_THRESHOLD + 0.07 * speedFrac * speedFrac
+        val lockThresh = BRAKE_LOCK_THRESHOLD + 0.10 * speedFrac * speedFrac
         val wasLocked = locked
-        val lockedNow = if (locked) (brake > 0.68 && v > 12.0) else (brake > lockThresh && v > 14.0)
+        val lockedNow = if (locked) (brake > 0.75 && v > 12.0) else (brake > lockThresh && v > 14.0)
         if (lockedNow && !wasLocked) {
             pendingLockEvent = true
             flatspot = true
@@ -310,13 +310,13 @@ class CarSim(val track: Track, val perf: CarPerf) {
         wsSustained = if (ws > 0.12 && cornerActive) {
             (wsSustained + dt * (1.08 * ws)).coerceAtMost(1.0)
         } else {
-            (wsSustained - dt * 4.8).coerceAtLeast(0.0)
+            (wsSustained - dt * 7.8).coerceAtLeast(0.0)
         }
 
-        // Heavy braking (>78%) or combined rear friction-circle saturation under trail-braking
-        // unloads the rear axle into Lap Rat's front + rear trail-brake lock/slip!
+        // Heavy braking (>82%) or deep combined friction-circle saturation under heavy trail-braking
+        // triggers front/rear trail-brake slip without robbing normal turn-in braking!
         // Skip combined-brake sqrt() entirely when not braking (>75% of substeps -> faster calibration!)
-        if (brake > 0.16 && v > 11.0) {
+        if (brake > 0.30 && v > 11.0) {
             val fBrakeNow = brake * perf.brakeAt(v)
             val fxFrontBrk = 0.64 * fBrakeNow
             val fxRearBrk = 0.36 * fBrakeNow + (1.0 - throttle) * perf.engineBrakeAt(v) * 0.85
@@ -326,10 +326,10 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
             frontLockFrac = when {
                 locked -> 1.0
-                brake > 0.18 && cornerActive -> ((frontBrkComb - 1.03) / 0.30).coerceIn(0.0, 1.0)
+                brake > 0.34 && cornerActive -> ((frontBrkComb - 1.12) / 0.30).coerceIn(0.0, 1.0)
                 else -> 0.0
             }
-            val combR = if (brake > 0.18 && cornerActive) ((rearBrkComb - 1.01) / 0.32).coerceIn(0.0, 1.0) else 0.0
+            val combR = if (brake > 0.32 && cornerActive) ((rearBrkComb - 1.06) / 0.32).coerceIn(0.0, 1.0) else 0.0
             val straightR = ((brake - (lockThresh + 0.05)) / 0.14).coerceIn(0.0, 1.0)
             rearLockFrac = max(combR, straightR)
             rearLocked = rearLockFrac > 0.15
@@ -339,18 +339,17 @@ class CarSim(val track: Track, val perf: CarPerf) {
             rearLocked = false
         }
 
-        val brakeOver = ((brake - 0.78) / 0.22).coerceIn(0.0, 1.0) * (if (cornerActive && v > 15.0) 1.0 else 0.0)
+        val brakeOver = ((brake - 0.82) / 0.18).coerceIn(0.0, 1.0) * (if (cornerActive && v > 15.0) 1.0 else 0.0)
         val abuse = max(ws, brakeOver * 0.7)
 
         val uxFront = if (locked) 1.0 else (brake / lockThresh).coerceIn(0.0, 0.99)
         val frontLatCap = if (locked) {
-            0.0 // full >80% straight-line front lockup plows purely along the travel vector
+            0.0 // full >80-89% emergency brake lock plows purely along the travel vector
         } else {
-            // Light trail-braking (+4% bite around 25-30% brake) helps turn-in, while pushing the front
-            // friction circle past 100% under heavier trail-braking progressively locks/slides the fronts
-            // (~32% wider arc + LF/RF red tracks, like T4 at 00:19.8 in LapRatFullLap!)
-            val trailFactor = (1.0 + 0.06 * sin(Math.PI * uxFront) - 0.14 * uxFront * uxFront).coerceIn(0.75, 1.05)
-            val trailLockTrim = 1.0 - 0.32 * frontLockFrac
+            // Light/medium trail-braking (+7% bite around 30-50% brake) loads the front contact patch
+            // to help the car turn in cleanly; heavy trail-brake saturation only trims 10%
+            val trailFactor = (1.0 + 0.08 * sin(Math.PI * uxFront) - 0.11 * uxFront * uxFront).coerceIn(0.82, 1.08)
+            val trailLockTrim = 1.0 - 0.10 * frontLockFrac
             val powerPush = if (cornerActive && throttle > 0.56) {
                 1.0 - 0.12 * ((throttle - 0.56) / 0.44).coerceIn(0.0, 1.0) * rearLatRatio.coerceIn(0.25, 1.15)
             } else 1.0
@@ -362,9 +361,9 @@ class CarSim(val track: Track, val perf: CarPerf) {
         // throttle past ~0.45s overheats the rear contact patch and breaks it loose into a spin
         val thermalBreak = ((wsSustained - 0.46) / 0.48).coerceIn(0.0, 1.0)
         val rearSpinLoss = (0.42 * ws + 0.50 * thermalBreak).coerceAtMost(0.92)
-        val rearTrailLockLoss = 0.24 * rearLockFrac
+        val rearTrailLockLoss = 0.18 * rearLockFrac
         val rearLatFactor = sqrt((1.0 - 0.28 * uxRear * uxRear).coerceAtLeast(0.45)) *
-                (1.0 - rearSpinLoss) * (1.0 - rearTrailLockLoss) * (1.0 - 0.36 * brakeOver) * (if (spinning) 0.55 else 1.0)
+                (1.0 - rearSpinLoss) * (1.0 - rearTrailLockLoss) * (1.0 - 0.34 * brakeOver) * (if (spinning) 0.55 else 1.0)
         val rearLatCap = rearPeak * rearLatFactor.coerceIn(0.05, 1.0)
 
         // ---- auto-steer controller ("guide, not a rail": only holds the line at v <= vIdeal) -----
@@ -389,28 +388,38 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val v2 = v * v
         val overSpeed2 = v2 / max(vIdeal2, 1.0)
 
-        // Loose Lap Rat suggestion merge (~1.1-1.6 deg max merge angle on straights, gliding back
-        // over ~200-260 m), with ZERO inward magnetic pull whenever v > vIdeal or powering out!
+        // Two-regime path guidance:
+        //  1) On-track: natural ~3.4-4.0 deg guide merge (rejoins 3 m wide smoothly in ~90-120 m on a
+        //     straight so you're back on the line for the next corner), with zero inward pull when
+        //     overspeeding off-brake so excess speed still opens your cornering arc wide.
+        //  2) Off-track (abs(cLat) > halfWidth): urgent ~19 deg direct steering back toward the asphalt
+        //     using available runoff tyre grip so the car never keeps driving parallel off-track!
         val surfAvg = 0.5 * (surfL + surfR)
-        val baseMergeAngle = (0.030 - 0.00010 * v).coerceIn(0.018, 0.028)
-        val rawGammaDes = -0.42 * lat / lookahead
-        val gammaDes = baseMergeAngle * tanh(rawGammaDes / baseMergeAngle)
-        val maxKRejoin = (5.6 * surfAvg * surfAvg) / max(v2, 25.0)
-        var kRejoin = (((gammaDes - gamma) * 1.85) / lookahead).coerceIn(-maxKRejoin, maxKRejoin)
-        if (absKAhead > 0.0012 && kRejoin * kAhead > 0.0) {
+        val offUrgency = ((abs(cLat) - (geom.halfWidth - 0.25)) / 1.4).coerceIn(0.0, 1.0)
+        val onTrackMerge = (0.068 - 0.00018 * v).coerceIn(0.044, 0.064)
+        val maxMergeAngle = onTrackMerge + (0.34 - onTrackMerge) * offUrgency
+        val latGain = 0.52 + 0.95 * offUrgency
+        val rawGammaDes = -latGain * lat / lookahead
+        val gammaDes = maxMergeAngle * tanh(rawGammaDes / maxMergeAngle)
+        val maxRejoinAy = 9.6 + (0.82 * gripBase * surfAvg - 9.6).coerceAtLeast(0.0) * offUrgency
+        val maxKRejoin = maxRejoinAy / max(v2, 20.0)
+        var kRejoin = (((gammaDes - gamma) * (2.05 + 1.15 * offUrgency)) / lookahead).coerceIn(-maxKRejoin, maxKRejoin)
+        if (absKAhead > 0.0012 && kRejoin * kAhead > 0.0 && offUrgency < 0.99) {
             val excess = (overSpeed2 - 1.01).coerceAtLeast(0.0)
             val powerPushOut = if (throttle > 0.56) ((throttle - 0.56) / 0.44) * 0.90 else 0.0
-            val inwardAllow = (1.0 - 4.0 * excess - powerPushOut).coerceIn(0.0, 1.0)
+            val onTrackAllow = (1.0 - 3.8 * excess - powerPushOut + 0.70 * brake).coerceIn(0.0, 1.0)
+            val inwardAllow = max(onTrackAllow, offUrgency)
             kRejoin *= inwardAllow
         }
         val kCmd = kAhead + kRejoin
 
-        // Steering lateral-G budget saturates right above vIdeal2 so carrying excess speed naturally
-        // widens the car's arc (~2.5-4 m wide at +10% overspeed, matching T1/T2/T4 in LapRatFullLap!)
+        // Steering lateral-G budget saturates above vIdeal2 when coasting/accelerating too fast so your
+        // arc opens wide, while active trail-braking or off-track recovery unlocks turn-in bite!
+        val brakeOrOffTurn = max((brake * 1.15).coerceIn(0.0, 0.44), offUrgency * 0.56)
         val vSteer2 = if (v2 <= vIdeal2) {
             v2
         } else {
-            vIdeal2 + 0.42 * (v2 - vIdeal2)
+            vIdeal2 + (0.42 + brakeOrOffTurn).coerceAtMost(0.96) * (v2 - vIdeal2)
         }
         val kEff = kCmd * (vSteer2 / max(v2, 1.0))
 
@@ -423,7 +432,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val yawSteady = alphaForNormalizedForce(rearForceNorm.coerceIn(-0.92, 0.92), PEAK_ALPHA_REAR) -
                 (B_REAR * kEff).coerceIn(-0.32, 0.32)
         val yawOver = yaw - yawSteady
-        val isOversteer = abs(yaw) > 0.11 && yaw * yawOver > 0.0 && abs(yawOver) > 0.03
+        val isOversteer = abs(yaw) > 0.06 && yaw * yawOver > 0.0 && abs(yawOver) > 0.025
 
         val steerRaw = if (locked) {
             steer // locked front wheels cannot steer the car
@@ -440,12 +449,12 @@ class CarSim(val track: Track, val perf: CarPerf) {
             val frontNeutralCap = (gripBase * wfRef * 0.5 * (surfL + surfR)).coerceAtLeast(1.0)
             val frontDemandNorm = (WF_STATIC * vSteer2 * kCmd) / frontNeutralCap
             val trueFrontNorm = (WF_STATIC * v2 * kCmd) / max(frontLatCap, 1.0)
-            val overFront = (abs(trueFrontNorm) - 1.00).coerceAtLeast(0.0)
+            val overFront = (abs(trueFrontNorm) - 1.02).coerceAtLeast(0.0)
             val alphaDes = alphaForNormalizedForce(frontDemandNorm.coerceIn(-0.97, 0.97), PEAK_ALPHA_FRONT) +
                     sign(kCmd) * PEAK_ALPHA_FRONT * (1.75 * overFront).coerceAtMost(2.00)
-            val counterGain = if (abuse > 0.12) 0.16 else 0.62
+            val counterGain = if (abuse > 0.12) 0.24 else 0.84
             val counterSteer = if (isOversteer) {
-                -counterGain * (yawOver - 0.03 * sign(yawOver)) - 0.14 * (yawVel - rPath)
+                -counterGain * (yawOver - 0.02 * sign(yawOver))
             } else 0.0
             frontVelAngle + alphaDes + counterSteer
         }
@@ -486,12 +495,12 @@ class CarSim(val track: Track, val perf: CarPerf) {
             val fyF = frontLatCap * pacejka(alphaF, PEAK_ALPHA_FRONT, minTail = 0.46, falloffSpan = 1.15)
             val fyR = rearLatCap * pacejka(alphaR, PEAK_ALPHA_REAR, minTail = rearMinTail, falloffSpan = 2.3)
 
-            // Yaw moment about CG: wider rear tyres (PEAK_ALPHA_REAR < PEAK_ALPHA_FRONT) give
-            // positive directional stability (b*Cr > a*Cf) at 300+ kph until rear grip is broken
+            // Underdamped rigid-body yaw dynamics (zeta ~0.38): tyres already supply natural kinematic
+            // damping via -B_REAR * yawVel / v, so light structural/aero yaw damping lets rear slicks
+            // snap back crisply (~0.16-0.22s) on throttle lift with an authentic fishtail rebound!
             val yawMoment = A_FRONT * fyF * cos(steer) - B_REAR * fyR
-            val recoveryDamp = if (abuse < 0.08 && !spinning && isOversteer) 4.5 else 0.0
             val slipRate = yawVel - rPath
-            val yawDamp = (3.4 + 0.055 * v + recoveryDamp) * slipRate
+            val yawDamp = (0.85 + 0.022 * v) * slipRate
             var yawAcc = (yawMoment - yawDamp) / IZ_NORM
 
             // Short stab (<0.4s) builds a ~14-22 deg catchable fishtail capped below spin;
@@ -778,8 +787,8 @@ class CarSim(val track: Track, val perf: CarPerf) {
         const val IZ_NORM = 1.45
         /** Max front-wheel steering lock (rad, ~39 deg Monaco hairpin rack clearance). */
         const val STEER_LOCK = 0.68
-        /** Steering rack rate limit (rad/s) — realistic progressive turn-in rather than 1-frame snap. */
-        const val STEER_RATE = 8.2
+        /** Steering rack rate limit (rad/s) — fast enough for crisp counter-steer unwind & snap-back. */
+        const val STEER_RATE = 9.6
         /** Front vs wider rear tyre peak slip angles (b*Cr > a*Cf positive understeer gradient). */
         const val PEAK_ALPHA_FRONT = 0.150
         const val PEAK_ALPHA_REAR = 0.115

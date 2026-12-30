@@ -67,6 +67,7 @@ object CareerSim {
             val team = GameData.teams.first()
             playerPerfFor(circuit, refLap(circuit) + team.paceDelta, emptyList())
         }
+        ReferenceDriver.flyingCumTimes(track, perf)
         ReferenceDriver.standingCumTimes(track, perf)
         TrackCache.standingLoss(circuit)
     }

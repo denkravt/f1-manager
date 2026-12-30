@@ -908,9 +908,9 @@ class SimBehaviorTest {
             pinnedLostControl || maxPinnedLat > maxModLat + 1.2
         )
 
-        // 3. Running 3.0 m wide off the racing line merges back as a loose guide over ~190-260 m at a ~2 deg angle
+        // 3. Running 3.0 m wide on-track merges back smoothly within ~95-130 m on a straight (~3.4-4.0 deg)
         val monza = TrackCache.get(GameData.circuitById["italy"]!!)
-        val s0 = straightStart(monza, need = 220)
+        val s0 = straightStart(monza, need = 160)
         val rejoin = CarSim(monza, CarPerf.BASE).apply {
             s = s0
             v = 50.0 // 180 kph corner-exit speed
@@ -919,10 +919,9 @@ class SimBehaviorTest {
         }
         var distTravelled = 0.0
         var latAt35m = Double.NaN
-        var latAt120m = Double.NaN
         var maxMergeAngle = 0.0
         var minLat = 3.0
-        while (distTravelled < 260.0 && !rejoin.pendingCrash) {
+        while (distTravelled < 130.0 && !rejoin.pendingCrash) {
             val prevS = rejoin.s
             rejoin.step(0.60, 0.01)
             var ds = rejoin.s - prevS
@@ -931,14 +930,12 @@ class SimBehaviorTest {
             maxMergeAngle = maxOf(maxMergeAngle, abs(rejoin.gamma))
             minLat = minOf(minLat, rejoin.lat)
             if (latAt35m.isNaN() && distTravelled >= 35.0) latAt35m = rejoin.lat
-            if (latAt120m.isNaN() && distTravelled >= 120.0) latAt120m = rejoin.lat
         }
-        println("line guide rejoin: lat@35m=${"%.2f".format(latAt35m)}m lat@120m=${"%.2f".format(latAt120m)}m finalLat@260m=${"%.2f".format(rejoin.lat)}m maxMergeDeg=${"%.2f".format(Math.toDegrees(maxMergeAngle))}")
-        assertTrue("stays wide at 35 m — no magnetic snap (lat@35m=${"%.2f".format(latAt35m)})", latAt35m > 1.80)
-        assertTrue("still drifting back gradually at 120 m like Lap Rat (lat@120m=${"%.2f".format(latAt120m)})", latAt120m > 0.45)
-        assertTrue("rejoin merge angle stays very shallow (<3.2 deg, got ${"%.2f".format(Math.toDegrees(maxMergeAngle))})", maxMergeAngle < 0.056)
-        assertTrue("eventually blends back near racing line by ~260 m (finalLat=${"%.2f".format(rejoin.lat)})", abs(rejoin.lat) < 0.55)
-        assertTrue("overdamped rejoin never overshoots past the line (minLat=${"%.2f".format(minLat)})", minLat > -0.12)
+        println("line guide rejoin: lat@35m=${"%.2f".format(latAt35m)}m finalLat@130m=${"%.2f".format(rejoin.lat)}m maxMergeDeg=${"%.2f".format(Math.toDegrees(maxMergeAngle))}")
+        assertTrue("does not snap back magnetically at 35 m (lat@35m=${"%.2f".format(latAt35m)})", latAt35m > 1.20)
+        assertTrue("rejoin merge angle stays smooth (<4.8 deg, got ${"%.2f".format(Math.toDegrees(maxMergeAngle))})", maxMergeAngle in 0.035..0.085)
+        assertTrue("makes it cleanly back onto the racing line within 130 m on a straight (finalLat=${"%.2f".format(rejoin.lat)})", abs(rejoin.lat) < 0.38)
+        assertTrue("critically damped rejoin does not overshoot past the line (minLat=${"%.2f".format(minLat)})", minLat > -0.15)
     }
 
     @Test
@@ -1055,19 +1052,28 @@ class SimBehaviorTest {
             vApex in 26.0..48.0
         }
 
-        // 1. Straight-line 58% brake is well below the ~80% straight-line lock threshold: neither axle locks
+        // 1. Moderate trail-braking (48% brake entering slightly above apex speed) does NOT lock up and turns cleanly!
+        val modTrail = CarSim(barca, CarPerf.BASE).apply {
+            s = corner.apexS
+            v = g.interp(prof, corner.apexS) * 1.05
+            primeForFlyingStart()
+        }
+        repeat(30) { modTrail.step(-0.48, 0.01) }
+        assertFalse("moderate 48% trail-braking does not lock front wheels", modTrail.locked)
+        assertTrue("moderate 48% trail-braking makes the turn cleanly (lat=${"%.2f".format(modTrail.lat)})", abs(modTrail.lat) < 1.2)
+
+        // 2. Heavy 72% straight-line brake stays unlocked (below ~80% threshold)
         val sStraight = straightStart(barca, need = 100)
         val straightBrk = CarSim(barca, CarPerf.BASE).apply { s = sStraight; v = 52.0 }
-        repeat(35) { straightBrk.step(-0.58, 0.01) }
-        assertFalse("58% straight-line brake does not lock fronts", straightBrk.locked)
-        assertFalse("58% straight-line brake does not lock rears", straightBrk.rearLocked)
-        assertTrue("58% straight-line brake stays below front trail-lock", straightBrk.frontLockFrac < 0.05)
+        repeat(35) { straightBrk.step(-0.72, 0.01) }
+        assertFalse("72% straight-line brake does not lock fronts", straightBrk.locked)
+        assertFalse("72% straight-line brake does not lock rears", straightBrk.rearLocked)
 
-        // 2. Carrying high corner speed into the apex while holding 58% brake saturates BOTH the front
-        //    friction circle AND the unloaded rear friction circle (front + rear combined trail-brake lock/slip!)
+        // 3. Overspeeding (+18%) into the apex while slamming 72% brake saturates BOTH front and rear
+        //    combined friction circles without locking on a flat straight!
         val trailBrk = CarSim(barca, CarPerf.BASE).apply {
             s = corner.apexS
-            v = g.interp(prof, corner.apexS) * 1.12
+            v = g.interp(prof, corner.apexS) * 1.18
             primeForFlyingStart()
         }
         var maxFrontLock = 0.0
@@ -1079,7 +1085,7 @@ class SimBehaviorTest {
         var maxRearSkid = 0f
 
         repeat(45) {
-            trailBrk.step(-0.58, 0.01)
+            trailBrk.step(-0.72, 0.01)
             maxFrontLock = maxOf(maxFrontLock, trailBrk.frontLockFrac)
             maxRearLock = maxOf(maxRearLock, trailBrk.rearLockFrac)
             if (trailBrk.rearLocked) sawRearLocked = true
@@ -1089,9 +1095,77 @@ class SimBehaviorTest {
             maxRearSkid = maxOf(maxRearSkid, trailBrk.tyreSkid[2], trailBrk.tyreSkid[3])
         }
         println("trail-brake 2-axle lock: frontLock=${"%.2f".format(maxFrontLock)} rearLock=${"%.2f".format(maxRearLock)} frontChip=${"%.2f".format(maxFrontChip)} rearChip=${"%.2f".format(maxRearChip)} frontSkid=${"%.2f".format(maxFrontSkid)} rearSkid=${"%.2f".format(maxRearSkid)}")
-        assertTrue("combined cornering + 58% brake saturates front trail-brake lock (got $maxFrontLock)", maxFrontLock > 0.20)
-        assertTrue("forward weight transfer + 58% trail-brake saturates unloaded rear lock (got $maxRearLock)", sawRearLocked && maxRearLock > 0.16)
+        assertTrue("overspeed + 72% trail-brake saturates front trail-brake lock (got $maxFrontLock)", maxFrontLock > 0.15)
+        assertTrue("forward weight transfer + 72% trail-brake saturates unloaded rear lock (got $maxRearLock)", sawRearLocked && maxRearLock > 0.15)
         assertTrue("front tyre chips turn crimson red and lay front rubber tracks", maxFrontChip >= 0.96f && maxFrontSkid > 0.30f)
         assertTrue("rear tyre chips turn crimson red and lay rear rubber tracks", maxRearChip >= 0.96f && maxRearSkid > 0.30f)
+    }
+
+    @Test
+    fun offTrackRejoinsDirectlyPaceCarAcceleratesRealisticallyAndSlidesSnapBack() {
+        // 1. Off-track car steers directly back onto the asphalt (does not keep driving parallel in runoff!)
+        val monza = TrackCache.get(GameData.circuitById["italy"]!!)
+        val s0 = straightStart(monza, need = 120)
+        val offCar = CarSim(monza, CarPerf.BASE).apply {
+            s = s0
+            v = 40.0 // 144 kph in runoff
+            lat = (monza.geom.halfWidth + 2.6) - monza.geom.lineOffAt(s0)
+            gamma = 0.0
+        }
+        assertTrue("starts 2.6 m off-track", offCar.isOffTrack())
+        var distOff = 0.0
+        var maxReturnDeg = 0.0
+        while (offCar.isOffTrack() && distOff < 80.0 && !offCar.pendingCrash) {
+            val prevS = offCar.s
+            offCar.step(0.65, 0.01) // even while on throttle!
+            var ds = offCar.s - prevS
+            if (ds < 0) ds += monza.geom.totalLen
+            distOff += ds
+            maxReturnDeg = maxOf(maxReturnDeg, Math.toDegrees(abs(offCar.gamma)))
+        }
+        println("off-track recovery: backOnTrack=${!offCar.isOffTrack()} dist=${"%.1f".format(distOff)}m peakAngle=${"%.1f".format(maxReturnDeg)}deg")
+        assertFalse("car steers directly back onto the track instead of staying off-track", offCar.isOffTrack())
+        assertTrue("rejoins the asphalt directly within 48 m (took ${"%.1f".format(distOff)}m)", distOff < 48.0)
+        assertTrue("steers back at a direct >8 deg angle (got ${"%.1f".format(maxReturnDeg)}deg)", maxReturnDeg > 8.0)
+
+        // 2. Pace Car flyingCumTimes obeys real F1 corner-exit acceleration (never teleports 75 -> 345 kph in 5 m!)
+        val monaco = TrackCache.get(GameData.circuitById["monaco"]!!)
+        val prof = ReferenceDriver.speedProfile(monaco, CarPerf.BASE)
+        val flyCum = ReferenceDriver.flyingCumTimes(monaco, CarPerf.BASE)
+        val slowHairpin = monaco.geom.corners.minByOrNull { monaco.geom.interp(prof, it.apexS) }!!
+        val apexIdx = monaco.geom.idxAt(slowHairpin.apexS)
+        val exitIdx = (apexIdx + 4) // ~20 m past apex
+        if (exitIdx < monaco.geom.n) {
+            val dtExit = (flyCum[exitIdx] - flyCum[apexIdx]).coerceAtLeast(1e-4)
+            val avgExitKmh = (4 * monaco.geom.ds / dtExit) * 3.6
+            println("Pace Car exit 20m past Monaco hairpin: avgSpeed=${"%.1f".format(avgExitKmh)} kph")
+            assertTrue("Pace Car accelerates realistically out of hairpin (<145 kph avg over first 20 m, got ${"%.1f".format(avgExitKmh)})", avgExitKmh < 145.0)
+        }
+
+        // 3. Rear slide snaps back fast (<0.32 s) with an authentic underdamped fishtail rebound!
+        val barca = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val slideSim = CarSim(barca, CarPerf.BASE).apply {
+            v = ReferenceDriver.speedProfile(barca, CarPerf.BASE)[0]
+        }
+        assertTrue("reached corner exit", driveToCornerExit(slideSim, barca))
+        repeat(32) { slideSim.step(1.0, 0.01) } // 0.32 s full-throttle stab builds rear slide
+        val yaw0 = slideSim.yaw
+        val sign0 = kotlin.math.sign(yaw0)
+        assertTrue("built meaningful slide (yaw0=${"%.2f".format(yaw0)})", abs(yaw0) > 0.12)
+
+        var snapTime = -1.0
+        var minOppositeProduct = Double.MAX_VALUE
+        for (step in 1..65) {
+            slideSim.step(0.0, 0.01) // lift off throttle: slicks regrip and snap the tail back!
+            val relYaw = slideSim.yaw - (barca.geom.lineCurvAt(slideSim.s) * 0.4)
+            if (snapTime < 0.0 && abs(slideSim.yaw) < abs(yaw0) * 0.35) {
+                snapTime = step * 0.01
+            }
+            minOppositeProduct = minOf(minOppositeProduct, slideSim.yaw * sign0)
+            val _ignore = relYaw
+        }
+        println("slide snap-back: yaw0=${"%.3f".format(yaw0)} snapTime=${"%.2f".format(snapTime)}s minSameSign=${"%.3f".format(minOppositeProduct)} finalYaw=${"%.3f".format(slideSim.yaw)}")
+        assertTrue("slide snaps back fast within 0.34 s (got ${snapTime}s)", snapTime in 0.01..0.34)
+        assertTrue("underdamped rear regrip produces fishtail snap-back past steady-state (minSameSign=${"%.3f".format(minOppositeProduct)})", minOppositeProduct < abs(yaw0) * 0.08)
     }
 }

@@ -133,6 +133,23 @@ private class InputController {
         value += (target - value) * k
         if (!dragging && abs(value) < 0.004f) value = 0f
     }
+
+    /**
+     * Progressive touchscreen brake-pedal curve: the first 86% of downward slider travel maps
+     * smoothly to 0..78% unlocked threshold/trail braking (so firm braking turns cleanly without
+     * accidental lockup), while only burying the bottom 14% into BRK crosses the lockup threshold.
+     */
+    fun physicsInput(): Double {
+        val v = value.coerceIn(-1f, 1f)
+        if (v >= 0f) return v.toDouble()
+        val b = -v
+        val mapped = if (b <= 0.86f) {
+            (b / 0.86f) * 0.78f
+        } else {
+            0.78f + ((b - 0.86f) / 0.14f) * 0.22f
+        }
+        return -mapped.coerceIn(0f, 1f).toDouble()
+    }
 }
 
 private data class Seg(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val color: Color, val w: Float)
@@ -731,7 +748,7 @@ fun PlayScreen(
                             prevYaw = sim.yaw
                             prevElapsed = session.elapsed
 
-                            session.step(input.value.toDouble(), FIXED_DT)
+                            session.step(input.physicsInput(), FIXED_DT)
 
                             if (wasApproaching && !session.approaching) {
                                 prevS = sim.s; prevLat = sim.lat; prevV = sim.v
