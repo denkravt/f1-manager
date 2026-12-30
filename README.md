@@ -63,9 +63,12 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.17.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.17.1-debug.apk`.
 
 ## Changelog
+
+- **1.17.1** — Compact bottom-left telemetry card & clear car viewport:
+  - **Smaller `DriverCard` tucked into the left verge**: narrowed the bottom-left HUD card from `172.dp` to `132.dp` (matching the compact top-right `TrackPanel`), tightened vertical padding, typography (`20.sp` gear, `26.sp` speed, `13.5.sp` lap timer), and `18×13.dp` wheel chips (cutting card height by ~40%), and centered the car anchor at `50%` width / `69%` height so the bottom-left panel never overlaps or cuts off the car even on narrow phone screens. 43 JVM unit tests pass.
 
 - **1.17.0** — Smooth, controlled slide recovery (no violent snap-back whiplash) & full physical cornering grip authority to prevent unwarranted track limits:
   - **Eliminated violent slide snap-back**: added directional slide-unwind damping (`dampCoeff` ramping strictly when an oversteer slide swings back toward steady-state while keeping normal corner turn-in crisp), softened counter-steer gain (`0.54` with `-0.11` yaw-rate damping), and restored `15 Hz` camera heading smoothing around the rear axle so rear slides straighten progressively in `~0.35–0.42 s` without whipping the screen past center; also removed lane angle (`gamma`) from the HUD `"SLIDE"` trigger so normal off-line cornering never shows a false slide warning.

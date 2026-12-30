@@ -1000,13 +1000,12 @@ fun PlayScreen(
             // faint verge band tint for depth
             drawRect(MapVerge.copy(alpha = 0.35f), topLeft = Offset.Zero, size = Size(w, h))
 
-            // Lap Rat speed portrayal: tight FOV (54 m -> 65 m, only ~20% zoom-out instead of 46%
-            // so 320+ kph rushes down the screen fast!) + lower 73% car anchor for long forward sightlines
-            // + subtle longitudinal G-force pitch shift under acceleration & heavy braking!
+            // Lap Rat speed portrayal: tight FOV (54 m -> 65 m) + centered 69% car anchor so the
+            // car maintains long forward sightlines while staying completely clear of the bottom-left HUD card
             val camScale = w / (54f + 11f * zoomFrac)
             val shake = shakeAmp.dp.toPx()
-            val fx = w * 0.48f + sin(timeSec * 34f) * shake
-            val fy = h * 0.73f - gPitchDp.dp.toPx() + cos(timeSec * 29f) * shake
+            val fx = w * 0.50f + sin(timeSec * 34f) * shake
+            val fy = h * 0.69f - gPitchDp.dp.toPx() + cos(timeSec * 29f) * shake
             val carLen = max(CAR_RENDER_LEN_M * camScale, 19.dp.toPx())
             val carW = carLen * CAR_RENDER_ASPECT
             val rearOffScreen = carLen * CAR_REAR_AXLE_FRAC
@@ -1016,7 +1015,7 @@ fun PlayScreen(
             val rearWorldX = carX - cos(noseHead) * rearOffWorld
             val rearWorldY = carY - sin(noseHead) * rearOffWorld
 
-            visibleAheadMeters = (h * 0.73f) / max(camScale, 1f)
+            visibleAheadMeters = (h * 0.69f) / max(camScale, 1f)
             val rotDeg = (-Math.toDegrees(head) - 90.0).toFloat()
 
             withTransform({
@@ -1395,11 +1394,11 @@ fun PlayScreen(
                 Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 20.dp).width(96.dp).fillMaxHeight(0.42f)
             )
 
-            // bottom-left driver card
+            // bottom-left driver card (compact footprint tucked into the left verge, clear of the car)
             DriverCard(
                 spec, session, sim, world, livePos, pacePos, liveDelta, started, input.value, viewVd,
                 slideAmt, slidingNow,
-                Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 14.dp)
+                Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 10.dp)
             )
 
             // ------------------------------------------------------------ overlays
@@ -2088,23 +2087,27 @@ private fun DriverCard(
     val colRR = tyreChipColor(sim.tyreGrip[3])
 
     Column(
-        modifier.width(172.dp)
-            .clip(RoundedCornerShape(18.dp)).background(HudBg)
-            .border(1.dp, Hairline, RoundedCornerShape(18.dp))
-            .padding(horizontal = 11.dp, vertical = 9.dp)
+        modifier.width(132.dp)
+            .clip(RoundedCornerShape(14.dp)).background(HudBg)
+            .border(1.dp, Hairline, RoundedCornerShape(14.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(HudBlue))
-            HSpace(5.dp)
-            Text(headline, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = HudInk, maxLines = 1)
-            Spacer(Modifier.weight(1f))
-            Text(modeTag, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = HudSoft, maxLines = 1)
-        }
-        VSpace(4.dp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(ordinal(gear), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+            Box(Modifier.size(5.dp).clip(CircleShape).background(HudBlue))
             HSpace(4.dp)
-            Text("gear", fontSize = 9.sp, color = HudSoft, modifier = Modifier.padding(top = 8.dp))
+            Text(
+                headline,
+                fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = HudInk,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+            )
+            HSpace(3.dp)
+            Text(modeTag, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudSoft, maxLines = 1)
+        }
+        VSpace(2.dp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(ordinal(gear), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+            HSpace(3.dp)
+            Text("gear", fontSize = 8.sp, color = HudSoft, modifier = Modifier.padding(top = 5.dp))
             Spacer(Modifier.weight(1f))
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2115,11 +2118,11 @@ private fun DriverCard(
                 }
             }
         }
-        VSpace(2.dp)
         Row(verticalAlignment = Alignment.Bottom) {
-            Text("%.0f".format(speedV * 3.6), fontSize = 38.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
-            Column(Modifier.padding(bottom = 4.dp)) {
-                Text("kph", fontSize = 11.sp, color = HudSoft)
+            Text("%.0f".format(speedV * 3.6), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
+            HSpace(2.dp)
+            Column(Modifier.padding(bottom = 3.dp)) {
+                Text("kph", fontSize = 8.5.sp, color = HudSoft)
                 // live acceleration / braking arrow (real dv/dt, not just the slider position)
                 val a = sim.accelValue
                 Text(
@@ -2128,60 +2131,60 @@ private fun DriverCard(
                         a < -0.8 -> "▼"
                         else -> " "
                     },
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp, fontWeight = FontWeight.Bold,
                     color = if (a > 0.0) HudGreen else HudRed
                 )
             }
             Spacer(Modifier.weight(1f))
             val pct = (kotlin.math.abs(inputValue) * 100).toInt()
             when {
-                inputValue < -0.03f -> Text("BRAKE ${pct}%", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudRed, modifier = Modifier.padding(bottom = 6.dp))
-                sim.spinning -> Text("SPIN!", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudRed, modifier = Modifier.padding(bottom = 6.dp))
+                inputValue < -0.03f -> Text("BRK ${pct}%", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudRed, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
+                sim.spinning -> Text("SPIN!", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudRed, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
                 sim.wheelspin && (abs(sim.yaw) > 0.08 || (speedV < 24 && inputValue > 0.85)) ->
-                    Text("WHEELSPIN", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudAmber, modifier = Modifier.padding(bottom = 6.dp))
-                sliding && slideAmt > 0.18f -> Text("SLIDE", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudAmber, modifier = Modifier.padding(bottom = 6.dp))
-                inputValue > 0.03f -> Text("POWER ${pct}%", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudGreen, modifier = Modifier.padding(bottom = 6.dp))
-                else -> Text("COAST", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudSoft, modifier = Modifier.padding(bottom = 6.dp))
+                    Text("SPIN", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudAmber, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
+                sliding && slideAmt > 0.18f -> Text("SLIDE", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudAmber, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
+                inputValue > 0.03f -> Text("PWR ${pct}%", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudGreen, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
+                else -> Text("COAST", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = HudSoft, maxLines = 1, modifier = Modifier.padding(bottom = 4.dp))
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(fmtLap(if (session.lapClock < 0.0005) 0.0 else session.lapClock), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = HudInk, letterSpacing = 0.3.sp)
+            Text(fmtLap(if (session.lapClock < 0.0005) 0.0 else session.lapClock), fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = HudInk, letterSpacing = 0.2.sp, maxLines = 1)
             if (started && session.phase == HotLapSession.Phase.RUNNING && spec.mode != SessionMode.RACE) {
-                HSpace(6.dp)
+                HSpace(4.dp)
                 Text(
                     fmtDelta(delta),
-                    fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                    modifier = Modifier.clip(RoundedCornerShape(5.dp))
+                    fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1,
+                    modifier = Modifier.clip(RoundedCornerShape(4.dp))
                         .background(if (delta <= 0.0) HudGreen else HudRed)
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .padding(horizontal = 3.5.dp, vertical = 1.dp)
                 )
             } else if (started && spec.mode == SessionMode.RACE && sim.slipstream >= 0.14) {
-                HSpace(6.dp)
+                HSpace(4.dp)
                 Text(
-                    "SLIPSTREAM",
-                    fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
-                    letterSpacing = 0.4.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(5.dp))
+                    "TOW",
+                    fontSize = 7.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                    letterSpacing = 0.3.sp, maxLines = 1,
+                    modifier = Modifier.clip(RoundedCornerShape(4.dp))
                         .background(HudBlue)
-                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
                 )
             }
         }
         if (session.bestLapTime() > 0) {
-            Text("BEST ${fmtLap(session.bestLapTime())}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudSoft)
+            Text("BEST ${fmtLap(session.bestLapTime())}", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = HudSoft, maxLines = 1)
         } else if (spec.mode == SessionMode.RACE) {
-            Text("GRID P${spec.playerGridPos}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = HudSoft)
+            Text("GRID P${spec.playerGridPos}", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = HudSoft, maxLines = 1)
         }
         // Lap Rat horizontal live delta bar at the bottom of the driver card in Practice & Qualifying
         if (started && session.phase == HotLapSession.Phase.RUNNING && spec.mode != SessionMode.RACE) {
-            VSpace(4.dp)
+            VSpace(3.dp)
             val barFill = (abs(delta) / 1.6).coerceIn(0.06, 1.0).toFloat()
             val barColor = if (delta <= 0.0) HudGreen else Color(0xFFF0B429)
             Box(
-                Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFFE9E4D8))
+                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFE9E4D8))
             ) {
                 Box(
-                    Modifier.fillMaxWidth(barFill).height(6.dp)
+                    Modifier.fillMaxWidth(barFill).height(4.dp)
                         .align(if (delta <= 0.0) Alignment.CenterEnd else Alignment.CenterStart)
                         .background(barColor)
                 )
@@ -2193,9 +2196,9 @@ private fun DriverCard(
 @Composable
 private fun WheelChip(label: String, color: Color) {
     Box(
-        Modifier.size(width = 22.dp, height = 16.dp).clip(RoundedCornerShape(4.dp)).background(color),
+        Modifier.size(width = 18.dp, height = 13.dp).clip(RoundedCornerShape(3.5.dp)).background(color),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, fontSize = 7.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text(label, fontSize = 6.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
     }
 }
