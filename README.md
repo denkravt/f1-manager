@@ -63,9 +63,13 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.13.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.13.1-debug.apk`.
 
 ## Changelog
+
+- **1.13.1** — Authentic slow-corner front-wheel steering & understeer plow, Frenet curvilinear cornering, rear-axle visual pivot & tuned 2026 F1 car scale:
+  - **Eliminated center-pinned slow-corner steering**: added exact Frenet-Serret curvilinear arc scaling (`1 - k·lat`) so running wide onto the longer outside radius of a tight slow corner no longer swings the car around the bend on a radial spoke; modeled 2026 active-aero saturating downforce (`aeroGripAt(v)`) so slow hairpins sit at realistic `~1.7–2.0g` mechanical grip (`55–90 kph`) while medium/fast corners still require lifting/modulation; and sharpened post-peak front Pacejka slip falloff (`46%` kinetic tail, `STEER_RATE = 8.2 rad/s`, `LF`/`RF` understeer chip & skid telemetry + scrub smoke/audio) so entering a slow corner too fast saturates the front tyres and plows wide tangentially toward the outside kerb/runoff until speed is bled off.
+  - **Rear-axle steering pivot & larger modern F1 scale**: restored the modern 2026 F1 chassis to authentic FIA dimensions (`4.75 m × 1.90 m`) and anchored both the world camera transform and car body rotation on the **rear axle** rather than the geometric center, so the steered front wheels visibly pull the nose into corners around the rear tyres. 39 JVM unit tests pass.
 
 - **1.13.0** — Lap Rat cornering precision, gradual racing-line rejoin & smaller modern 2026 F1 chassis:
   - **Tighter cornering & throttle precision**: recalibrated the aero-to-mechanical cornering grip ratio (`DOWNFORCE_GRIP` lowered so medium and fast sweepers require genuine lifting, trail-braking, and partial-throttle modulation rather than flat-out 100% throttle while keeping all 23 circuits calibrated to their exact 2026 pole targets); added real longitudinal weight transfer across front and rear axles (`wf` / `wr`) so pinning throttle mid-corner unloads the nose into power understeer while lifting/trail-braking loads the front tyres for turn-in bite; allowed overspeeding to push front slip angles past peak Pacejka grip into understeer scrub; and tightened mid-corner rear friction-circle breakaway.

@@ -87,8 +87,9 @@ import kotlin.random.Random
 
 private const val FIXED_DT = 0.01
 private const val COUNTDOWN_START = 2.4f
-private const val CAR_RENDER_LEN_M = 3.80f
-private const val CAR_RENDER_ASPECT = 0.37f
+private const val CAR_RENDER_LEN_M = 4.75f
+private const val CAR_RENDER_ASPECT = 0.40f
+private const val CAR_REAR_AXLE_FRAC = 0.285f
 
 // Lap Rat-flavoured map palette, warmed slightly to sit next to the game's cream UI
 private val MapBg = Color(0xFFD6D2C9)
@@ -173,12 +174,12 @@ private class SkidTrail(private val cap: Int = 800) {
         val ry = ux
         for (w in 0..3) {
             val intensity = skid[w]
-            val fwdOff = if (w < 2) 1.03 else -1.08
+            val fwdOff = if (w < 2) 1.28 else -1.35
             val sideOff = when (w) {
-                0 -> -0.56
-                1 -> 0.56
-                2 -> -0.55
-                else -> 0.55
+                0 -> -0.75
+                1 -> 0.75
+                2 -> -0.73
+                else -> 0.73
             }
             val wx = (carX + ux * fwdOff + rx * sideOff).toFloat()
             val wy = (carY + uy * fwdOff + ry * sideOff).toFloat()
@@ -426,9 +427,9 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
     val gridBoxes = ArrayList<Path>()
     if (spec.mode == SessionMode.RACE) {
         val pGrid = if (spec.playerGridPos in 1..22) spec.playerGridPos else 12
-        val halfBoxW = 0.96
-        val frontOff = 2.08
-        val wingLen = 1.85
+        val halfBoxW = 1.18
+        val frontOff = 2.48
+        val wingLen = 2.15
         for (slot in 1..22) {
             val sSlot = ((CareerSim.gridSlotLongOffset(pGrid, slot) % totalLen) + totalLen) % totalLen
             val latSlot = CareerSim.gridSlotCenterLat(slot)
@@ -620,6 +621,7 @@ fun PlayScreen(
     var viewLat by remember(spec) { mutableDoubleStateOf(session.sim.lat) }
     var viewV by remember(spec) { mutableDoubleStateOf(0.0) }
     var viewHead by remember(spec) { mutableDoubleStateOf(session.sim.noseHeading()) }
+    var viewNoseHead by remember(spec) { mutableDoubleStateOf(session.sim.noseHeading()) }
     var viewElapsed by remember(spec) { mutableDoubleStateOf(0.0) }
     var viewAlpha by remember(spec) { mutableDoubleStateOf(1.0) }
     var visibleAheadMeters by remember(spec) { mutableFloatStateOf(95f) }
@@ -641,6 +643,7 @@ fun PlayScreen(
         rivalSmoothLat.clear()
         viewS = session.sim.s; viewLat = session.sim.lat; viewV = session.sim.v
         viewHead = session.sim.noseHeading()
+        viewNoseHead = viewHead
         viewElapsed = session.elapsed
         viewAlpha = 1.0
     }
@@ -758,16 +761,22 @@ fun PlayScreen(
                     viewS = sDisp; viewLat = lDisp; viewV = vDisp
                     viewElapsed = prevElapsed + (session.elapsed - prevElapsed) * alpha
                     viewAlpha = alpha
-                    // Lap Rat nose-up camera: the car stays upright on screen while the world rotates
-                    // around the car's true nose heading (so slides & spins rotate the track vividly)
-                    val target = geom.lineHeadingAt(sDisp) + gDisp + yDisp
+                    // Camera follows travel + partial yaw with natural rotational inertia while the car
+                    // pivots visibly around its rear axle as the steered front wheels pull the nose into corners!
+                    val travelHead = geom.lineHeadingAt(sDisp) + gDisp
+                    val noseHead = travelHead + yDisp
+                    viewNoseHead = noseHead
+                    val spinBlend = ((abs(yDisp) - 0.35) / 0.55).coerceIn(0.0, 1.0)
+                    val target = travelHead + yDisp * (0.56 + 0.44 * spinBlend)
                     var dh = target - viewHead
                     while (dh > Math.PI) dh -= 2 * Math.PI
                     while (dh < -Math.PI) dh += 2 * Math.PI
-                    viewHead = viewHead + dh * (1.0 - kotlin.math.exp(-dt * 24.0))
+                    val camRate = 9.5 + 14.5 * spinBlend
+                    viewHead = viewHead + dh * (1.0 - kotlin.math.exp(-dt * camRate))
                 } else {
                     viewS = sim.s; viewLat = sim.lat; viewV = sim.v
                     viewHead = sim.noseHeading()
+                    viewNoseHead = viewHead
                     viewElapsed = session.elapsed
                     viewAlpha = 1.0
                 }
@@ -790,7 +799,8 @@ fun PlayScreen(
                 audio.locked = sim.locked
                 audio.offTrack = sim.offTrack
                 audio.kerb = kerbAudio
-                audio.slide = max(abs(atan2(sim.latVel, max(viewV, 15.0))) * 2.5, abs(sim.yaw) * 0.9).toFloat().coerceIn(0f, 1f)
+                val underSqueal = ((sim.frontSlipRatio - 0.96) * 0.85).coerceIn(0.0, 1.0)
+                audio.slide = max(max(abs(atan2(sim.latVel, max(viewV, 15.0))) * 2.5, abs(sim.yaw) * 0.9), underSqueal).toFloat().coerceIn(0f, 1f)
                 audio.running = session.phase == HotLapSession.Phase.RUNNING &&
                         ((!blockingCountdown && session.started) || (blockingCountdown && input.value > 0.04f))
 
@@ -877,6 +887,7 @@ fun PlayScreen(
     val carX = carPt.first
     val carY = carPt.second
     val head = viewHead
+    val noseHead = viewNoseHead
     val kerbNow = onKerb(geom, viewSd, viewLatd)
     val speedFrac = (viewVd / session.perf.topSpeed).coerceIn(0.0, 1.0).toFloat()
 
@@ -922,7 +933,8 @@ fun PlayScreen(
     // travel direction vs the line (gamma) and nose vs travel (yaw): the car visibly points into a
     // slide and rotates with the tail stepping out
     val slip = sim.gamma.coerceIn(-1.0, 1.0)
-    val slideAmt = (abs(slip) * 2.4 + abs(sim.yaw) * 1.2).coerceIn(0.0, 1.0).toFloat()
+    val underSlide = ((sim.frontSlipRatio - 1.0) * 0.75).coerceIn(0.0, 1.0)
+    val slideAmt = max(abs(slip) * 2.0 + abs(sim.yaw) * 1.2, underSlide).coerceIn(0.0, 1.0).toFloat()
     val slidingNow = slideAmt > 0.18f || sim.locked
     // Slider is active throughout RUNNING — including the 3-2-1 start countdown & flying run-up
     val controlsActive = running
@@ -954,17 +966,31 @@ fun PlayScreen(
             // speed-sensitive zoom: tighter in slow hairpins, wider at 320+ kph for long sightlines
             val camScale = w / (52f + 24f * zoomFrac)
             val shake = shakeAmp.dp.toPx()
-            // Lap Rat camera framing: car centered-lower on screen so you get maximum look-ahead
+            // Lap Rat camera framing: car centered-lower on screen, anchored & pivoted at the REAR AXLE
+            // so front-wheel steering visibly swings the nose into corners instead of pivoting at the center!
             val fx = w * 0.48f + sin(timeSec * 34f) * shake
             val fy = h * 0.65f + cos(timeSec * 29f) * shake
+            val carLen = max(CAR_RENDER_LEN_M * camScale, 19.dp.toPx())
+            val carW = carLen * CAR_RENDER_ASPECT
+            val rearOffScreen = carLen * CAR_REAR_AXLE_FRAC
+            val rearOffWorld = (rearOffScreen / max(camScale, 1e-3f)).toDouble()
+            val rearScreenX = fx
+            val rearScreenY = fy + rearOffScreen
+            val rearWorldX = carX - cos(noseHead) * rearOffWorld
+            val rearWorldY = carY - sin(noseHead) * rearOffWorld
+            var carRelCam = noseHead - head
+            while (carRelCam > Math.PI) carRelCam -= 2.0 * Math.PI
+            while (carRelCam < -Math.PI) carRelCam += 2.0 * Math.PI
+            val playerRotDeg = Math.toDegrees(carRelCam).toFloat().coerceIn(-42f, 42f)
+
             visibleAheadMeters = (h * 0.65f) / max(camScale, 1f)
             val rotDeg = (-Math.toDegrees(head) - 90.0).toFloat()
 
             withTransform({
-                translate(fx, fy)
+                translate(rearScreenX, rearScreenY)
                 rotate(rotDeg, pivot = Offset.Zero)
                 scale(camScale, camScale, pivot = Offset.Zero)
-                translate(-carX.toFloat(), -carY.toFloat())
+                translate(-rearWorldX.toFloat(), -rearWorldY.toFloat())
             }) {
                 val hw = geom.halfWidth.toFloat()
                 val runoff = geom.runoff.toFloat()
@@ -1029,16 +1055,16 @@ fun PlayScreen(
                 val rotRad = Math.toRadians(rotDeg.toDouble())
                 val cosR = cos(rotRad)
                 val sinR = sin(rotRad)
-                val rivalScreenLen = max(CAR_RENDER_LEN_M * camScale, 15.dp.toPx())
-                val rivalScreenW = rivalScreenLen * CAR_RENDER_ASPECT
+                val rivalScreenLen = carLen
+                val rivalScreenW = carW
                 val tagStyle = TextStyle(fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, color = HudInk)
                 for (rp in rivalPoses) {
-                    val dx = rp.worldX - carX
-                    val dy = rp.worldY - carY
+                    val dx = rp.worldX - rearWorldX
+                    val dy = rp.worldY - rearWorldY
                     val dist2 = dx * dx + dy * dy
                     if (dist2 > 280.0 * 280.0) continue
-                    val sx = (fx + (dx * cosR - dy * sinR) * camScale).toFloat()
-                    val sy = (fy + (dx * sinR + dy * cosR) * camScale).toFloat()
+                    val sx = (rearScreenX + (dx * cosR - dy * sinR) * camScale).toFloat()
+                    val sy = (rearScreenY + (dx * sinR + dy * cosR) * camScale).toFloat()
                     if (sx < -rivalScreenLen || sx > w + rivalScreenLen || sy < -rivalScreenLen || sy > h + rivalScreenLen) continue
 
                     val rCol = Color(GameData.teamById[rp.teamId]?.color ?: 0xFF555555)
@@ -1081,52 +1107,54 @@ fun PlayScreen(
                 }
             }
 
-            // ------- car (Lap Rat nose-up: car stays upright while the world rotates around the nose)
-            val carLen = max(CAR_RENDER_LEN_M * camScale, 15.dp.toPx())
-            val carW = carLen * CAR_RENDER_ASPECT
-            drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f), steer = sim.steer.toFloat())
+            // ------- player car: pivots around its REAR AXLE so front-wheel steering visibly leads turn-in!
+            rotate(playerRotDeg, pivot = Offset(rearScreenX, rearScreenY)) {
+                drawCar(Offset(fx, fy), carLen, carW, teamColor, (-input.value).coerceIn(0f, 1f), steer = sim.steer.toFloat())
 
-            // ---- feel overlays (smoke & brake glow stream along the actual slip/travel vector) ----
-            val slipSin = sin(sim.yaw).toFloat()
-            val slipCos = cos(sim.yaw).toFloat()
-            val brakeAmt = (-input.value).coerceIn(0f, 1f)
-            if (brakeAmt > 0.05f) {
-                val glow = HudRed.copy(alpha = 0.16f + 0.34f * brakeAmt)
-                val r = carW * (0.24f + 0.14f * brakeAmt)
-                drawCircle(glow, radius = r, center = Offset(fx - carW * 0.40f, fy - carLen * 0.27f))
-                drawCircle(glow, radius = r, center = Offset(fx + carW * 0.40f, fy - carLen * 0.27f))
-                drawCircle(glow.copy(alpha = glow.alpha * 0.75f), radius = r, center = Offset(fx - carW * 0.39f, fy + carLen * 0.285f))
-                drawCircle(glow.copy(alpha = glow.alpha * 0.75f), radius = r, center = Offset(fx + carW * 0.39f, fy + carLen * 0.285f))
-            }
-            if (sim.locked && viewVd > 8.0) {
-                for (i in 0 until 6) {
-                    val ph = ((t * 0.05f + i * 0.2f) % 1f)
-                    val a = (1f - ph) * 0.24f
-                    val dist = ph * carLen * 1.6f
-                    val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * 0.40f + slipSin * dist
-                    val by = fy - carLen * 0.25f + slipCos * dist
-                    drawCircle(Color.White.copy(alpha = a), radius = carW * (0.15f + ph * 0.48f), center = Offset(bx, by))
+                // ---- feel overlays (smoke & brake glow stream along the actual slip/travel vector) ----
+                val slipSin = sin(sim.yaw).toFloat()
+                val slipCos = cos(sim.yaw).toFloat()
+                val brakeAmt = (-input.value).coerceIn(0f, 1f)
+                if (brakeAmt > 0.05f) {
+                    val glow = HudRed.copy(alpha = 0.16f + 0.34f * brakeAmt)
+                    val r = carW * (0.24f + 0.14f * brakeAmt)
+                    drawCircle(glow, radius = r, center = Offset(fx - carW * 0.40f, fy - carLen * 0.27f))
+                    drawCircle(glow, radius = r, center = Offset(fx + carW * 0.40f, fy - carLen * 0.27f))
+                    drawCircle(glow.copy(alpha = glow.alpha * 0.75f), radius = r, center = Offset(fx - carW * 0.39f, fy + carLen * 0.285f))
+                    drawCircle(glow.copy(alpha = glow.alpha * 0.75f), radius = r, center = Offset(fx + carW * 0.39f, fy + carLen * 0.285f))
                 }
-            }
-            if (!sim.locked && (slideAmt > 0.25f || sim.wheelspin) && viewVd > 10.0) {
-                val smokeK = max(slideAmt, if (sim.wheelspin) 0.7f else 0f)
-                for (i in 0 until 5) {
-                    val ph = ((t * 0.058f + i * 0.21f) % 1f)
-                    val a = (1f - ph) * 0.20f * smokeK
-                    val dist = ph * carLen * 1.5f
-                    val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * 0.39f + slipSin * dist
-                    val by = fy + carLen * 0.28f + slipCos * dist
-                    drawCircle(Color(0xFFE9E6DF).copy(alpha = a), radius = carW * (0.18f + ph * 0.60f), center = Offset(bx, by))
+                val frontPlowing = (sim.locked || sim.frontSlipRatio > 1.12) && viewVd > 8.0
+                if (frontPlowing) {
+                    val smokeAlpha = if (sim.locked) 0.24f else ((sim.frontSlipRatio.toFloat() - 1.08f) * 0.22f).coerceIn(0.06f, 0.20f)
+                    for (i in 0 until 6) {
+                        val ph = ((t * 0.05f + i * 0.2f) % 1f)
+                        val a = (1f - ph) * smokeAlpha
+                        val dist = ph * carLen * 1.6f
+                        val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * 0.40f + slipSin * dist
+                        val by = fy - carLen * 0.25f + slipCos * dist
+                        drawCircle(Color.White.copy(alpha = a), radius = carW * (0.15f + ph * 0.48f), center = Offset(bx, by))
+                    }
                 }
-            }
-            // dust when running through the grass / run-off
-            if (sim.offTrack && viewVd > 8.0) {
-                for (i in 0 until 5) {
-                    val ph = ((t * 0.045f + i * 0.24f) % 1f)
-                    val a = (1f - ph) * 0.55f
-                    val bx = fx + sin(i * 2.1f + t * 0.2f) * carW * 0.9f
-                    val by = fy + carLen * 0.3f + ph * carLen * 1.5f
-                    drawCircle(MapRunoff.copy(alpha = a), radius = carW * (0.25f + ph * 0.9f), center = Offset(bx, by))
+                if (!sim.locked && (abs(sim.yaw) > 0.12 || sim.wheelspin) && viewVd > 10.0) {
+                    val smokeK = max((abs(sim.yaw).toFloat() * 1.4f).coerceIn(0f, 1f), if (sim.wheelspin) 0.7f else 0f)
+                    for (i in 0 until 5) {
+                        val ph = ((t * 0.058f + i * 0.21f) % 1f)
+                        val a = (1f - ph) * 0.20f * smokeK
+                        val dist = ph * carLen * 1.5f
+                        val bx = fx + (if (i % 2 == 0) -1f else 1f) * carW * 0.39f + slipSin * dist
+                        val by = fy + carLen * 0.28f + slipCos * dist
+                        drawCircle(Color(0xFFE9E6DF).copy(alpha = a), radius = carW * (0.18f + ph * 0.60f), center = Offset(bx, by))
+                    }
+                }
+                // dust when running through the grass / run-off
+                if (sim.offTrack && viewVd > 8.0) {
+                    for (i in 0 until 5) {
+                        val ph = ((t * 0.045f + i * 0.24f) % 1f)
+                        val a = (1f - ph) * 0.55f
+                        val bx = fx + sin(i * 2.1f + t * 0.2f) * carW * 0.9f
+                        val by = fy + carLen * 0.3f + ph * carLen * 1.5f
+                        drawCircle(MapRunoff.copy(alpha = a), radius = carW * (0.25f + ph * 0.9f), center = Offset(bx, by))
+                    }
                 }
             }
             // speed streaks rushing past the screen edges (grow with speed -> 300 kph reads fast)

@@ -54,11 +54,24 @@ data class CarPerf(
         return 0.30 + 2.0 * lowGear
     }
 
+    /**
+     * Aerodynamic lateral downforce (m/s^2): near-zero in 55-95 kph hairpins (so slow corners rely
+     * on ~1.7-2.0g mechanical tyre grip), building strongly through medium/fast corners and tapering
+     * at 280+ kph (2026 active-aero bleed) so sweepers still require lifting/modulation.
+     */
+    fun aeroGripAt(v: Double): Double {
+        val v2 = v * v
+        return (0.00345 * v2) / (1.0 + 0.000072 * v2)
+    }
+
+    fun gripAt(v: Double, trackGripScale: Double): Double =
+        grip * trackGripScale + aeroGripAt(v)
+
     companion object {
         /** Downforce: braking grip is multiplied by (1 + AERO_K * v^2). */
         const val AERO_K = 0.00027
-        /** Lateral downforce: additive cornering grip (m/s^2) per (m/s)^2 of speed^2 (calibrated so medium/fast sweepers require real lifting & modulation rather than flat-out throttle). */
-        const val DOWNFORCE_GRIP = 0.00185
+        const val AERO_LAT_A = 0.00345
+        const val AERO_LAT_B = 0.000072
         /** Gravity. */
         const val G0 = 9.81
         // Reference (ideal, aero-neutral) 2026 car: ~345 kph top speed
@@ -150,6 +163,10 @@ class CarSim(val track: Track, val perf: CarPerf) {
     /** Disable visual per-wheel HUD/skid telemetry during headless pace calibration for ~2.5x speed. */
     var telemetryEnabled: Boolean = true
 
+    /**Instantaneous front-tyre slip ratio (|alphaF| / PEAK_ALPHA_FRONT); > 1.0 means front understeer scrub. */
+    var frontSlipRatio: Double = 0.0
+        private set
+
     private var rPath: Double = 0.0
     private var axFilt: Double = 0.0
     private var ayFilt: Double = 0.0
@@ -172,6 +189,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         accelValue = 0.0; latAccelValue = 0.0
         gear = 1; rpmFrac = 0f
         slipstream = 0.0
+        frontSlipRatio = 0.0
         tyreGrip.fill(0f); tyreSkid.fill(0f)
         flatspot = false; offTrack = false
         lapCrossed = false; pendingLockEvent = false; pendingOffEvent = false
@@ -184,7 +202,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         rPath = k0 * v
         yawVel = rPath
         ayFilt = v * rPath
-        val gripBase = perf.grip * track.gripScale + CarPerf.DOWNFORCE_GRIP * v * v
+        val gripBase = perf.gripAt(v, track.gripScale)
         val rearNorm = (WR_STATIC * v * v * k0 / max(WR_STATIC * gripBase, 1.0)).coerceIn(-0.90, 0.90)
         val frontNorm = (WF_STATIC * v * v * k0 / max(WF_STATIC * gripBase, 1.0)).coerceIn(-0.90, 0.90)
         yaw = alphaForNormalizedForce(rearNorm, PEAK_ALPHA_REAR) - (B_REAR * k0).coerceIn(-0.30, 0.30)
@@ -247,7 +265,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val wLR = (0.5 * wr * (1.0 + latShift)).coerceAtLeast(0.04)
         val wRR = (0.5 * wr * (1.0 - latShift)).coerceAtLeast(0.04)
 
-        val gripBase = (perf.grip * track.gripScale + CarPerf.DOWNFORCE_GRIP * v * v) * (if (flatspot) 0.97 else 1.0)
+        val gripBase = perf.gripAt(v, track.gripScale) * (if (flatspot) 0.97 else 1.0)
         // subtle tyre load sensitivity ((w/w0)^-0.04 polynomial avoids 4 libm pow() calls per 5 ms step)
         val capLF = gripBase * wLF * loadSens04(wLF / (0.5 * WF_STATIC)) * surfL
         val capRF = gripBase * wRF * loadSens04(wRF / (0.5 * WF_STATIC)) * surfR
@@ -314,18 +332,18 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val rearLatCap = rearPeak * rearLatFactor.coerceIn(0.05, 1.0)
 
         // ---- auto-steer controller (inverse-Pacejka tyre demand + automatic opposite lock) -------
-        val lookahead = (4.5 + 0.18 * v).coerceIn(4.5, 20.0)
-        val kNear = geom.lineCurvAt(s + 0.04 * v)
-        val kFar = geom.lineCurvAt(s + 0.11 * v)
-        val kAhead = 0.74 * kNear + 0.26 * kFar
-        // Soft-saturate rejoin merge angle (~2.6-4.2 deg max) and cap rejoin lateral G so running wide
-        // glides gradually back onto the cyan racing line over ~85-130 m (like Lap Rat) instead of snapping back!
-        val cornerLoadFrac = (abs(kAhead) * v * v / max(gripBase, 1.0)).coerceIn(0.0, 1.0)
-        val rejoinEase = 1.0 - 0.40 * ((cornerLoadFrac - 0.55).coerceAtLeast(0.0) / 0.45)
-        val maxMergeAngle = ((0.080 - 0.00036 * v).coerceIn(0.045, 0.074) * rejoinEase).coerceAtLeast(0.022)
+        val lookahead = (4.2 + 0.18 * v).coerceIn(4.2, 20.0)
+        val kNear = geom.lineCurvAt(s + 0.024 * v)
+        val kFar = geom.lineCurvAt(s + 0.072 * v)
+        val kAhead = 0.78 * kNear + 0.22 * kFar
+        // Soft-saturate rejoin merge angle (~2.6-4.2 deg max) and ease off while tyres are loaded
+        // in a corner so an oversped slow corner plows naturally wide instead of yanking back mid-turn!
+        val cornerLoadFrac = (abs(kAhead) * v * v / max(gripBase, 1.0)).coerceIn(0.0, 1.45)
+        val rejoinEase = (1.0 - 0.68 * ((cornerLoadFrac - 0.50).coerceAtLeast(0.0) / 0.65)).coerceIn(0.20, 1.0)
+        val maxMergeAngle = ((0.080 - 0.00036 * v).coerceIn(0.045, 0.074) * rejoinEase).coerceAtLeast(0.016)
         val rawGammaDes = -0.54 * lat / lookahead
         val gammaDes = maxMergeAngle * tanh(rawGammaDes / maxMergeAngle)
-        val maxKRejoin = 11.0 / max(v * v, 25.0)
+        val maxKRejoin = (10.5 * rejoinEase) / max(v * v, 25.0)
         val kRejoin = (((gammaDes - gamma) * 2.15) / lookahead).coerceIn(-maxKRejoin, maxKRejoin)
         val kCmd = kAhead + kRejoin
 
@@ -352,7 +370,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
             val frontForceNorm = (WF_STATIC * v * v * kCmd) / max(frontLatCap, 1.0)
             val overFront = (abs(frontForceNorm) - 0.98).coerceAtLeast(0.0)
             val alphaDes = alphaForNormalizedForce(frontForceNorm.coerceIn(-0.98, 0.98), PEAK_ALPHA_FRONT) +
-                    sign(frontForceNorm) * PEAK_ALPHA_FRONT * (1.65 * overFront).coerceAtMost(1.85)
+                    sign(frontForceNorm) * PEAK_ALPHA_FRONT * (1.90 * overFront).coerceAtMost(2.05)
             val counterGain = if (abuse > 0.12) 0.16 else 0.62
             val counterSteer = if (isOversteer) {
                 -counterGain * (yawOver - 0.03 * sign(yawOver)) - 0.14 * (yawVel - rPath)
@@ -367,6 +385,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val ayActual: Double
         if (v < 4.5) {
             // low-speed standing launch (<16 kph): kinematic Ackermann roll-out with continuous handover
+            frontSlipRatio = 0.0
             val rKin = v * sin(steer) / max(WHEELBASE * cos(steer), 1.5)
             yawVel += (rKin - yawVel) * min(1.0, dt * 30.0)
             rPath = rKin
@@ -375,6 +394,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         } else if (locked) {
             // Locked front wheels: zero front lateral bite; rear tyres keep the car tracking straight
             // along its momentum vector (classic Lap Rat straight-line lock-up plow!)
+            frontSlipRatio = 1.6
             val alphaR = -atan2(vy - B_REAR * yawVel, vxSafe)
             val fyR = (rearPeak * 0.65) * pacejka(alphaR, PEAK_ALPHA_REAR, 0.72)
             ayActual = fyR * cos(yaw)
@@ -386,10 +406,13 @@ class CarSim(val track: Track, val perf: CarPerf) {
         } else {
             val alphaF = steer - frontVelAngle
             val alphaR = -atan2(vy - B_REAR * yawVel, vxSafe)
+            frontSlipRatio = abs(alphaF) / PEAK_ALPHA_FRONT
 
             val rearMinTail = (0.76 - 0.14 * ws - 0.34 * thermalBreak).coerceIn(0.28, 0.78)
-            val fyF = frontLatCap * pacejka(alphaF, PEAK_ALPHA_FRONT, 0.62)
-            val fyR = rearLatCap * pacejka(alphaR, PEAK_ALPHA_REAR, rearMinTail)
+            // Front tyres drop off sharply past peak slip (~46% kinetic tail) so entering a slow
+            // corner too fast genuinely plows wide tangentially until speed is bled off!
+            val fyF = frontLatCap * pacejka(alphaF, PEAK_ALPHA_FRONT, minTail = 0.46, falloffSpan = 1.15)
+            val fyR = rearLatCap * pacejka(alphaR, PEAK_ALPHA_REAR, minTail = rearMinTail, falloffSpan = 2.3)
 
             // Yaw moment about CG: wider rear tyres (PEAK_ALPHA_REAR < PEAK_ALPHA_FRONT) give
             // positive directional stability (b*Cr > a*Cf) at 300+ kph until rear grip is broken
@@ -417,8 +440,11 @@ class CarSim(val track: Track, val perf: CarPerf) {
             yaw += (yawVel - rPath) * dt
         }
 
+        // Exact Frenet-Serret curvilinear arc rate: outer corner radius is (1 - kHere * lat) * R,
+        // preventing tight slow corners from swinging an off-line car around a fake radial spoke!
+        val frenetScale = (1.0 - kHere * lat).coerceIn(0.48, 1.85)
         val fwd0 = v * cos(gamma)
-        gamma += (rPath - kHere * max(fwd0, 0.0)) * dt
+        gamma += (rPath - kHere * (max(fwd0, 0.0) / frenetScale)) * dt
         while (gamma > Math.PI) gamma -= 2 * Math.PI
         while (gamma < -Math.PI) gamma += 2 * Math.PI
 
@@ -439,7 +465,8 @@ class CarSim(val track: Track, val perf: CarPerf) {
             yawVel *= (1.0 - min(1.0, dt * 5.0))
         }
 
-        sliding = (locked && v > 8.0) || abs(yaw) > 0.11 || (wheelspin && abs(yaw) > 0.05)
+        val understeering = frontSlipRatio > 1.06 && v > 8.0
+        sliding = (locked && v > 8.0) || understeering || abs(yaw) > 0.11 || (wheelspin && abs(yaw) > 0.05)
 
         // ---- longitudinal dynamics (with aerodynamic slipstream tow!) ----------------------------
         val tow = slipstream.coerceIn(0.0, 1.0)
@@ -458,11 +485,14 @@ class CarSim(val track: Track, val perf: CarPerf) {
         accel -= perf.dragAt(v) * (1.0 - 0.30 * tow)
         accel -= (1.0 - throttle) * perf.engineBrakeAt(v)
 
-        // Real cornering / sideways tyre scrub drag: sin(|yaw|) projects lateral tyre force against v
+        // Real cornering / sideways tyre scrub drag + front understeer plowing scrub
         val absYaw = abs(yaw)
         if (absYaw > 0.05) {
             val scrubG = min(abs(ayActual), gripBase * 0.75) * sin(absYaw.coerceAtMost(1.57))
             accel -= scrubG * 0.52 + (absYaw - 0.05) * 1.8
+        }
+        if (!locked && frontSlipRatio > 1.02 && v > 6.0) {
+            accel -= (frontSlipRatio - 1.02).coerceAtMost(1.25) * 2.2
         }
         if (locked) accel -= 1.2
         if (spinning && v > 6.0) accel -= 3.2
@@ -524,7 +554,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
             pendingCrash = true
         }
 
-        val ns = s + fwd * dt
+        val ns = s + (fwd / frenetScale) * dt
         if (ns >= geom.totalLen) {
             s = ns - geom.totalLen
             lapCrossed = true
@@ -559,15 +589,19 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val lrShare = wLR / max(wr, 0.08)
         val rrShare = wRR / max(wr, 0.08)
 
+        // When front tyres scrub past peak slip (understeer plow), reflect true slip utilization on LF/RF
+        // so the loaded front tyre chip turns orange/red and lays an understeer skid mark!
+        val underSlipLF = if (frontSlipRatio > 0.94) frontSlipRatio * (0.45 + 1.05 * lfShare) else 0.0
+        val underSlipRF = if (frontSlipRatio > 0.94) frontSlipRatio * (0.45 + 1.05 * rfShare) else 0.0
         val uLF = if (locked) 1.25 else {
             val fx = fxFront * (0.20 * 0.5 + 0.80 * lfShare)
             val fy = fyFrontAxle * lfShare
-            sqrt(fx * fx + fy * fy) / max(capLF, 1.0)
+            max(sqrt(fx * fx + fy * fy) / max(capLF, 1.0), underSlipLF)
         }
         val uRF = if (locked) 1.25 else {
             val fx = fxFront * (0.20 * 0.5 + 0.80 * rfShare)
             val fy = fyFrontAxle * rfShare
-            sqrt(fx * fx + fy * fy) / max(capRF, 1.0)
+            max(sqrt(fx * fx + fy * fy) / max(capRF, 1.0), underSlipRF)
         }
         val slipBoost = if (spinning) 1.30 else (1.0 + 0.45 * ws + 0.85 * (abs(yaw) - 0.10).coerceAtLeast(0.0))
         // F1 electronic differential biases drive torque toward the loaded outside rear wheel
@@ -614,12 +648,12 @@ class CarSim(val track: Track, val perf: CarPerf) {
         rpmFrac = ((kmh - lo) / max(hi - lo, 1.0)).coerceIn(0.0, 1.0).toFloat()
     }
 
-    private fun pacejka(alpha: Double, peakAlpha: Double, minTail: Double): Double {
+    private fun pacejka(alpha: Double, peakAlpha: Double, minTail: Double, falloffSpan: Double = 2.3): Double {
         val x = abs(alpha) / peakAlpha
         val mag = if (x <= 1.0) {
             sin(0.5 * Math.PI * x)
         } else {
-            val over = ((x - 1.0) / 2.3).coerceIn(0.0, 1.0)
+            val over = ((x - 1.0) / falloffSpan).coerceIn(0.0, 1.0)
             1.0 - (1.0 - minTail) * over * over * (3.0 - 2.0 * over)
         }
         return sign(alpha) * mag
@@ -657,8 +691,8 @@ class CarSim(val track: Track, val perf: CarPerf) {
         const val IZ_NORM = 1.45
         /** Max front-wheel steering lock (rad, ~39 deg Monaco hairpin rack clearance). */
         const val STEER_LOCK = 0.68
-        /** Steering rack rate limit (rad/s). */
-        const val STEER_RATE = 17.0
+        /** Steering rack rate limit (rad/s) — realistic progressive turn-in rather than 1-frame snap. */
+        const val STEER_RATE = 8.2
         /** Front vs wider rear tyre peak slip angles (b*Cr > a*Cf positive understeer gradient). */
         const val PEAK_ALPHA_FRONT = 0.150
         const val PEAK_ALPHA_REAR = 0.115

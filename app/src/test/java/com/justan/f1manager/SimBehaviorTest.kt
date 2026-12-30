@@ -939,4 +939,59 @@ class SimBehaviorTest {
         assertTrue("smoothly rejoins racing line by ~145 m (finalLat=${"%.2f".format(rejoin.lat)})", abs(rejoin.lat) < 0.45)
         assertTrue("critically damped rejoin does not overshoot past the line (minLat=${"%.2f".format(minLat)})", minLat > -0.15)
     }
+
+    @Test
+    fun overspeedingSlowHairpinScrubsFrontTyresAndPlowsWide() {
+        val monaco = TrackCache.get(GameData.circuitById["monaco"]!!)
+        val prof = ReferenceDriver.speedProfile(monaco, CarPerf.BASE)
+        val g = monaco.geom
+        val slowCorner = g.corners.minByOrNull { g.interp(prof, it.apexS) }!!
+        val apexKmh = g.interp(prof, slowCorner.apexS) * 3.6
+        println("monaco slowest corner T${slowCorner.num}: apexTarget=${"%.1f".format(apexKmh)} kph")
+        assertTrue("slow hairpin apex speed is realistic (<95 kph, got ${"%.1f".format(apexKmh)})", apexKmh < 95.0)
+
+        val entryS = ((slowCorner.apexS - 18.0) % g.totalLen + g.totalLen) % g.totalLen
+        val optV = g.interp(prof, entryS)
+
+        val clean = CarSim(monaco, CarPerf.BASE).apply {
+            s = entryS; v = optV; primeForFlyingStart()
+        }
+        // Enter the slow hairpin +28 kph (+7.8 m/s) too fast while coasting (0% brake, 0% throttle):
+        // front wheels steer hard toward the apex, saturate past peak slip, and plow wide to the outside!
+        val tooFast = CarSim(monaco, CarPerf.BASE).apply {
+            s = entryS; v = optV + 7.8; primeForFlyingStart()
+        }
+
+        var maxCleanOutside = 0.0
+        var maxFastOutside = 0.0
+        var maxFrontSlip = 0.0
+        var maxFrontChip = 0f
+        var maxFrontSkid = 0f
+        var fastOffOrCrashed = false
+
+        repeat(150) {
+            clean.step(ReferenceDriver.control(monaco, prof, clean.s, clean.v), 0.01)
+            // +dir is turning right (+lat = inside, -lat = outside); -dir is turning left (+lat = outside)
+            val cleanOutside = -clean.lat * slowCorner.dir
+            maxCleanOutside = maxOf(maxCleanOutside, cleanOutside)
+
+            if (!tooFast.pendingCrash) {
+                tooFast.step(0.0, 0.01)
+                val fastOutside = -tooFast.lat * slowCorner.dir
+                maxFastOutside = maxOf(maxFastOutside, fastOutside)
+                maxFrontSlip = maxOf(maxFrontSlip, tooFast.frontSlipRatio)
+                maxFrontChip = maxOf(maxFrontChip, tooFast.tyreGrip[0], tooFast.tyreGrip[1])
+                maxFrontSkid = maxOf(maxFrontSkid, tooFast.tyreSkid[0], tooFast.tyreSkid[1])
+                if (tooFast.offTrack || tooFast.pendingCrash) fastOffOrCrashed = true
+            }
+        }
+        println("slow hairpin overspeed: cleanOutside=${"%.2f".format(maxCleanOutside)}m fastOutside=${"%.2f".format(maxFastOutside)}m frontSlip=${"%.2f".format(maxFrontSlip)} chip=${"%.2f".format(maxFrontChip)} skid=${"%.2f".format(maxFrontSkid)}")
+        assertTrue("front tyres push well past peak slip into understeer scrub (slipRatio=${"%.2f".format(maxFrontSlip)})", maxFrontSlip > 1.15)
+        assertTrue("outside front tyre chip lights up red under slow-corner overspeed (chip=$maxFrontChip)", maxFrontChip >= 0.98f)
+        assertTrue("scrubbing front tyre lays understeer rubber on asphalt (skid=$maxFrontSkid)", maxFrontSkid > 0.20f)
+        assertTrue(
+            "taking a slow corner too fast plows wide to the outside instead of staying pinned to the line (fastOutside=${"%.2f".format(maxFastOutside)} vs clean=${"%.2f".format(maxCleanOutside)})",
+            fastOffOrCrashed || (maxFastOutside > 1.8 && maxFastOutside > maxCleanOutside + 1.4)
+        )
+    }
 }

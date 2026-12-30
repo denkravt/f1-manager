@@ -439,19 +439,29 @@ object TrackCache {
 
 /** Optimal reference driver: follows the speed profile computed from grip and braking limits. */
 object ReferenceDriver {
+    private const val CORNER_GRIP_MARGIN = 0.885
+
     fun speedProfile(track: Track, perf: CarPerf): DoubleArray {
         val g = track.geom
         val grip = perf.grip * track.gripScale
+        val c = CORNER_GRIP_MARGIN
+        val a = CarPerf.AERO_LAT_A
+        val b = CarPerf.AERO_LAT_B
         val profile = DoubleArray(g.n)
         for (i in 0 until g.n) {
             val k = abs(g.lineCurv[i])
-            // v^2 k = 0.85 * (grip + DOWNFORCE_GRIP v^2): clean margin inside peak tyre slip so the
-            // pace car holds the line tightly while leaving room for a human on the limit
-            val denom = k - 0.85 * CarPerf.DOWNFORCE_GRIP
-            val vc = when {
-                k <= 1e-5 -> perf.topSpeed
-                denom <= 1e-7 -> perf.topSpeed
-                else -> sqrt(0.85 * grip / denom)
+            // Closed-form solution to: k * v^2 = c * (grip + (a * v^2) / (1 + b * v^2))
+            // Keeps slow hairpins on realistic ~1.7-2.0g mechanical grip while medium/fast corners
+            // still require real lifting/modulation and sit close enough to peak grip (~88.5%) that
+            // carrying +6-8 kph excess speed into a slow corner genuinely washes wide!
+            val vc = if (k <= 1e-5) {
+                perf.topSpeed
+            } else {
+                val qa = k * b
+                val qb = k - c * (grip * b + a)
+                val disc = (qb * qb + 4.0 * qa * c * grip).coerceAtLeast(0.0)
+                val v2 = (-qb + sqrt(disc)) / (2.0 * qa)
+                if (v2.isFinite() && v2 > 0.0) sqrt(v2) else perf.topSpeed
             }
             profile[i] = min(vc, perf.topSpeed)
         }
@@ -463,7 +473,7 @@ object ReferenceDriver {
                 val i = g.n - 1 - pass
                 val next = profile[(i + 1) % g.n]
                 val kHere = abs(g.lineCurv[i])
-                val gripHere = grip + CarPerf.DOWNFORCE_GRIP * next * next
+                val gripHere = perf.gripAt(next, track.gripScale)
                 val latFrac = (next * next * kHere / max(gripHere, 1.0)).coerceIn(0.0, 0.95)
                 val bfEff = bf * sqrt((1.0 - 0.50 * latFrac * latFrac).coerceAtLeast(0.42))
                 var allow = sqrt(next * next + 2 * bfEff * perf.brakeAt(next) * g.ds)
@@ -486,7 +496,7 @@ object ReferenceDriver {
     /** Throttle/brake input to hold a target speed at track position s (friction-circle aware). */
     fun controlTarget(track: Track, target: Double, s: Double, v: Double, perf: CarPerf = CarPerf.BASE): Double {
         val k = abs(track.geom.lineCurvAt(s))
-        val gripHere = perf.grip * track.gripScale + CarPerf.DOWNFORCE_GRIP * v * v
+        val gripHere = perf.gripAt(v, track.gripScale)
         val latFrac = (v * v * k / max(gripHere, 1.0)).coerceIn(0.0, 1.0)
         // progressive squeeze out of corners: respects the rear friction circle so rears don't light up
         val throttleCap = when {
