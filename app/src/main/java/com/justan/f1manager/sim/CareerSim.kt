@@ -52,6 +52,9 @@ data class RaceOutcome(
 
 object CareerSim {
 
+    /** Global AI lap-time handicap (s/lap) applied across Practice, Qualifying, and Race opponents. */
+    const val AI_LAP_HANDICAP_SEC = 1.0
+
     /** Ideal flying lap time of the reference (base) car at this circuit (cached on Track). */
     fun refLap(circuit: Circuit): Double {
         val t = TrackCache.get(circuit)
@@ -119,7 +122,7 @@ object CareerSim {
     fun npcBaseLap(circuit: Circuit, roundIdx: Int, state: CareerState, driverId: String): Double {
         val teamId = GameData.driverTeam(driverId, state.teamId)
         val team = GameData.teamById[teamId]!!
-        return refLap(circuit) + team.paceDelta - teamGain(state, teamId, roundIdx) + GameData.driverDelta(driverId)
+        return refLap(circuit) + AI_LAP_HANDICAP_SEC + team.paceDelta - teamGain(state, teamId, roundIdx) + GameData.driverDelta(driverId)
     }
 
     // ------------------------------------------------------------- practice
@@ -698,7 +701,7 @@ object CareerSim {
     /** Simulates the player's race pace for live-mode auto qualifying. */
     fun autoQualiTime(circuit: Circuit, teamId: String, upgrades: Collection<String>, roundIdx: Int, salt: Int): Double {
         val team = GameData.teamById[teamId]!!
-        val target = refLap(circuit) + team.paceDelta - GameData.playerUpgradeGain(upgrades)
+        val target = refLap(circuit) + AI_LAP_HANDICAP_SEC + team.paceDelta - GameData.playerUpgradeGain(upgrades)
         val rng = Random(seedFor(roundIdx, "AUTOQ$salt", 9))
         return target + 0.08 + gauss(rng) * 0.15
     }

@@ -845,7 +845,7 @@ fun PlayScreen(
                 shakeAmp += (shakeTarget - shakeAmp) * (1f - kotlin.math.exp(-dt.toFloat() * 10f))
                 val pitchTarget = (-sim.accelValue.toFloat() * 0.26f).coerceIn(-6f, 10f)
                 gPitchDp += (pitchTarget - gPitchDp) * (1f - kotlin.math.exp(-dt.toFloat() * 7f))
-                val sf = (viewV.toFloat() / session.perf.topSpeed.toFloat()).coerceIn(0f, 1f)
+                val sf = (viewV.toFloat() / session.perf.effectiveTopSpeed(spec.circuit.downforce).toFloat()).coerceIn(0f, 1f)
                 zoomFrac += (sf - zoomFrac) * (1f - kotlin.math.exp(-dt.toFloat() * 4f))
 
                 // audio follows the rendered state (using hysteresis gearbox from CarSim)
@@ -962,7 +962,7 @@ fun PlayScreen(
     val head = viewHead
     val noseHead = viewNoseHead
     val kerbNow = onKerb(geom, viewSd, viewLatd)
-    val speedFrac = (viewVd / session.perf.topSpeed).coerceIn(0.0, 1.0).toFloat()
+    val speedFrac = (viewVd / session.perf.effectiveTopSpeed(spec.circuit.downforce)).coerceIn(0.0, 1.0).toFloat()
 
     // Live 22-car grid & on-track rivals for Race mode (using frame-interpolated viewElapsed!)
     val rawPlayerLap = if (session.laps.size > 0 && viewSd > world.totalLen * 0.75 && sim.s < world.totalLen * 0.25) {
@@ -1945,9 +1945,9 @@ private fun TrackPanel(
         )
         Text(
             when (spec.mode) {
-                SessionMode.PRACTICE -> "PRACTICE · FORWARD"
-                SessionMode.QUALIFYING -> "QUALIFYING · FORWARD"
-                SessionMode.RACE -> "RACE · FORWARD"
+                SessionMode.PRACTICE -> "PRACTICE · ${spec.circuit.downforceLabel}"
+                SessionMode.QUALIFYING -> "QUALIFYING · ${spec.circuit.downforceLabel}"
+                SessionMode.RACE -> "RACE · ${spec.circuit.downforceLabel}"
             },
             fontSize = 8.sp, fontWeight = FontWeight.Bold, color = HudSoft, letterSpacing = 0.4.sp, maxLines = 1
         )

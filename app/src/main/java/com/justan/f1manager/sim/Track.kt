@@ -367,8 +367,14 @@ class TrackGeometry(val def: Circuit) {
     fun carPoint(s: Double, lat: Double): Pair<Double, Double> = centerPoint(s, lineOffAt(s) + lat)
 }
 
-class Track(val geom: TrackGeometry, val gripScale: Double, val refLapSec: Double = -1.0) {
+class Track(
+    val geom: TrackGeometry,
+    val gripScale: Double,
+    val refLapSec: Double = -1.0,
+    val downforceOverride: Double = Double.NaN
+) {
     val def: Circuit get() = geom.def
+    val downforce: Double get() = (if (downforceOverride.isNaN()) geom.def.downforce else downforceOverride).coerceIn(0.0, 1.0)
 }
 
 object TrackCache {
@@ -439,46 +445,50 @@ object TrackCache {
 
 /** Optimal reference driver: follows the speed profile computed from grip and braking limits. */
 object ReferenceDriver {
-    private const val CORNER_GRIP_MARGIN = 0.835
+    /**
+     * Low-downforce tracks (df = 0.0, Monza) keep our light 0.835 margin where pushing past the limit
+     * breaks grip easily; high-downforce wing packages (df -> 1.0) expand planted physical cornering
+     * grip headroom above reference pace so the car carries more speed without losing grip!
+     */
+    fun cornerGripMargin(downforce: Double): Double =
+        0.835 - 0.085 * downforce.coerceIn(0.0, 1.0)
 
     fun speedProfile(track: Track, perf: CarPerf): DoubleArray {
         val g = track.geom
+        val df = track.downforce
+        val topV = perf.effectiveTopSpeed(df)
         val grip = perf.grip * track.gripScale
-        val c = CORNER_GRIP_MARGIN
-        val a = CarPerf.AERO_LAT_A
-        val b = CarPerf.AERO_LAT_B
+        val c = cornerGripMargin(df)
+        val a = CarPerf.aeroLatA(df)
+        val b = CarPerf.aeroLatB(df)
         val profile = DoubleArray(g.n)
         for (i in 0 until g.n) {
             val k = abs(g.lineCurv[i])
             // Closed-form solution to: k * v^2 = c * (grip + (a * v^2) / (1 + b * v^2))
-            // Keeps slow hairpins on realistic ~1.7-2.0g mechanical grip while medium/fast corners
-            // still require real lifting/modulation and sit close enough to peak grip (~88.5%) that
-            // carrying +6-8 kph excess speed into a slow corner genuinely washes wide!
             val vc = if (k <= 1e-5) {
-                perf.topSpeed
+                topV
             } else {
                 val qa = k * b
                 val qb = k - c * (grip * b + a)
                 val disc = (qb * qb + 4.0 * qa * c * grip).coerceAtLeast(0.0)
                 val v2 = (-qb + sqrt(disc)) / (2.0 * qa)
-                if (v2.isFinite() && v2 > 0.0) sqrt(v2) else perf.topSpeed
+                if (v2.isFinite() && v2 > 0.0) sqrt(v2) else topV
             }
-            profile[i] = min(vc, perf.topSpeed)
+            profile[i] = min(vc, topV)
         }
-        // braking is speed dependent (stronger at high speed) and shares the friction circle in
-        // curved braking zones; leave reserve below the 0.76 controller cap so it never overshoots
+        // braking is speed dependent (stronger at high speed & high downforce)
         val bf = 0.68
         repeat(2) {
             for (pass in 0 until g.n) {
                 val i = g.n - 1 - pass
                 val next = profile[(i + 1) % g.n]
                 val kHere = abs(g.lineCurv[i])
-                val gripHere = perf.gripAt(next, track.gripScale)
+                val gripHere = perf.gripAt(next, track.gripScale, df)
                 val latFrac = (next * next * kHere / max(gripHere, 1.0)).coerceIn(0.0, 0.95)
                 val bfEff = bf * sqrt((1.0 - 0.50 * latFrac * latFrac).coerceAtLeast(0.42))
-                var allow = sqrt(next * next + 2 * bfEff * perf.brakeAt(next) * g.ds)
-                repeat(3) { allow = sqrt(next * next + 2 * bfEff * perf.brakeAt(0.5 * (allow + next)) * g.ds) }
-                if (allow > perf.topSpeed) allow = perf.topSpeed
+                var allow = sqrt(next * next + 2 * bfEff * perf.brakeAt(next, df) * g.ds)
+                repeat(3) { allow = sqrt(next * next + 2 * bfEff * perf.brakeAt(0.5 * (allow + next), df) * g.ds) }
+                if (allow > topV) allow = topV
                 if (allow < profile[i]) profile[i] = allow
             }
         }
@@ -496,7 +506,7 @@ object ReferenceDriver {
     /** Throttle/brake input to hold a target speed at track position s (friction-circle aware). */
     fun controlTarget(track: Track, target: Double, s: Double, v: Double, perf: CarPerf = CarPerf.BASE): Double {
         val k = abs(track.geom.lineCurvAt(s))
-        val gripHere = perf.gripAt(v, track.gripScale)
+        val gripHere = perf.gripAt(v, track.gripScale, track.downforce)
         val latFrac = (v * v * k / max(gripHere, 1.0)).coerceIn(0.0, 1.0)
         // progressive squeeze out of corners: respects the rear friction circle so rears don't light up
         val throttleCap = when {
@@ -528,7 +538,7 @@ object ReferenceDriver {
                 d += g.ds
                 val lim = prof[k % g.n]
                 if (v0 > lim) {
-                    val braking = brakeFactor * perf.brakeAt(0.5 * (v0 + lim))
+                    val braking = brakeFactor * perf.brakeAt(0.5 * (v0 + lim), track.downforce)
                     val need = v0 * reaction + (v0 * v0 - lim * lim) / (2 * braking)
                     if (need > d) return false
                 }
@@ -660,13 +670,15 @@ object ReferenceDriver {
         }
         if (!ok) {
             // analytical fallback with forward-acceleration limiting
+            val df = track.downforce
+            val topV = perf.effectiveTopSpeed(df)
             val vFwd = profile.copyOf()
             repeat(2) {
                 for (i in 0 until n) {
                     val nxt = (i + 1) % n
                     val vCur = vFwd[i]
-                    val netAcc = (perf.accelAt(vCur) - perf.dragAt(vCur)).coerceAtLeast(0.5)
-                    val vAllow = sqrt(vCur * vCur + 2.0 * netAcc * g.ds).coerceAtMost(perf.topSpeed)
+                    val netAcc = (perf.accelAt(vCur, df) - perf.dragAt(vCur, df)).coerceAtLeast(0.5)
+                    val vAllow = sqrt(vCur * vCur + 2.0 * netAcc * g.ds).coerceAtMost(topV)
                     if (vAllow < vFwd[nxt]) vFwd[nxt] = vAllow
                 }
             }

@@ -1596,4 +1596,130 @@ class SimBehaviorTest {
             relWhenRivalInside * (-insideDir) > 1.05
         )
     }
+
+    @Test
+    fun aiLapTimesAndLiveRivalsAreOneSecondSlowerThanIdealReference() {
+        val circuit = GameData.circuitById["austria"]!!
+        val track = TrackCache.get(circuit)
+        val state = com.justan.f1manager.data.CareerState("mercedes", "russell").also { it.initStandings() }
+
+        val playerIdeal = CareerSim.playerTargetLap(circuit, 0, state)
+        val npcRussellBase = CareerSim.npcBaseLap(circuit, 0, state, "russell")
+        val russellDelta = GameData.driverDelta("russell")
+        assertEquals(
+            "NPC base lap includes +1.0s AI handicap over player ideal car pace",
+            playerIdeal + CareerSim.AI_LAP_HANDICAP_SEC + russellDelta,
+            npcRussellBase,
+            1e-6
+        )
+
+        val qualiPoleAi = CareerSim.buildQualiOpponents(circuit, 0, state).first()
+        val pracBestAi = CareerSim.buildPracticeOpponents(circuit, 0, state).first()
+        val raceAiList = CareerSim.buildRaceOpponents(circuit, 0, state)
+        val russellRaceAi = raceAiList.first { it.driverId == "russell" }
+        println("AI pace (+1.0s handicap) at Austria: playerIdeal=${"%.2f".format(playerIdeal)}s qualiLeader=${"%.2f".format(qualiPoleAi.time)}s pracLeader=${"%.2f".format(pracBestAi.time)}s")
+        assertTrue("AI qualifying pole sits ~0.7-1.3s slower than player ideal pole", qualiPoleAi.time > playerIdeal + 0.65)
+        assertTrue("AI practice leader sits ~0.8-1.6s slower than player ideal pole", pracBestAi.time > playerIdeal + 0.75)
+
+        // Verify on-track LiveRivalCar physics also runs ~1.0s/lap slower on flying laps!
+        val raceSession = HotLapSession(
+            mode = SessionMode.RACE,
+            track = track,
+            perf = CarPerf.BASE,
+            totalLaps = 2,
+            raceOpponents = listOf(russellRaceAi.copy(dnf = false)),
+            gridOrder = listOf("russell", GameData.PLAYER_ID),
+            playerGridPos = 2,
+            playerTeamId = "mercedes"
+        )
+        raceSession.begin()
+        raceSession.forceStart()
+        val liveRussell = raceSession.liveRivals.first()
+        var steps = 0
+        while (liveRussell.lapsCompleted < 2 && steps < 18000) {
+            // Keep player parked out of slipstream range so liveRussell runs clean solo race pace
+            raceSession.sim.v = 0.0
+            raceSession.step(0.0, 0.01)
+            steps++
+        }
+        assertEquals(2, liveRussell.recordedLaps.size)
+        val liveFlyingLap = liveRussell.recordedLaps[1]
+        println("LiveRivalCar solo flying lap=${"%.2f".format(liveFlyingLap)}s vs playerIdeal=${"%.2f".format(playerIdeal)}s")
+        assertTrue(
+            "on-track LiveRivalCar flying lap is ~1.0s+ slower than player ideal (${"%.2f".format(liveFlyingLap)} vs ${"%.2f".format(playerIdeal)})",
+            liveFlyingLap > playerIdeal + 0.85
+        )
+    }
+
+    @Test
+    fun variableCircuitDownforceBoostsHighDownforceCorneringGripWhileKeepingLowDownforceBaseline() {
+        // 1. Real F1 downforce taxonomy across the 23-circuit calendar
+        val monzaDef = GameData.circuitById["italy"]!!
+        val vegasDef = GameData.circuitById["vegas"]!!
+        val bakuDef = GameData.circuitById["azerbaijan"]!!
+        val suzukaDef = GameData.circuitById["japan"]!!
+        val singaporeDef = GameData.circuitById["singapore"]!!
+        val hungaryDef = GameData.circuitById["hungary"]!!
+        val monacoDef = GameData.circuitById["monaco"]!!
+
+        assertEquals("Monza uses 0.00 low-downforce baseline", 0.0, monzaDef.downforce, 1e-9)
+        assertEquals("LOW DF", monzaDef.downforceLabel)
+        assertTrue("Vegas & Baku are low-downforce packages", vegasDef.downforce < 0.20 && bakuDef.downforce < 0.20)
+        assertTrue("Suzuka is high downforce", suzukaDef.downforce >= 0.75 && suzukaDef.downforceLabel == "HIGH DF")
+        assertTrue("Singapore, Hungary & Monaco are max downforce",
+            singaporeDef.downforce >= 0.92 && hungaryDef.downforce >= 0.94 && monacoDef.downforce == 1.0 && monacoDef.downforceLabel == "MAX DF"
+        )
+
+        // 2. Low-downforce baseline (0.0) leaves existing low-DF car physics untouched, while High-DF
+        //    generates >70% more aero downforce at cornering speeds and trades ~12 kph of straightaway top speed!
+        val aeroLow180 = CarPerf.BASE.aeroGripAt(50.0, downforce = 0.0)
+        val aeroHigh180 = CarPerf.BASE.aeroGripAt(50.0, downforce = 1.0)
+        assertEquals("low-DF top speed stays at 345.6 kph baseline", 96.0, CarPerf.BASE.effectiveTopSpeed(0.0), 1e-9)
+        assertTrue("high-DF generates >75% more aero downforce at 180 kph (${"%.2f".format(aeroHigh180)} vs ${"%.2f".format(aeroLow180)} m/s^2)",
+            aeroHigh180 > aeroLow180 * 1.75
+        )
+        assertTrue("low-DF achieves higher straightaway terminal speed than max-DF (${"%.1f".format(CarPerf.BASE.effectiveTopSpeed(0.0) * 3.6)} vs ${"%.1f".format(CarPerf.BASE.effectiveTopSpeed(1.0) * 3.6)} kph)",
+            CarPerf.BASE.effectiveTopSpeed(0.0) > CarPerf.BASE.effectiveTopSpeed(1.0) + 3.0
+        )
+
+        // 3. Back-to-back cornering comparison on the EXACT same fast corner geometry & tyre gripScale:
+        //    High-DF setup allows carrying high cornering speed with much less lateral wash-out and faster cornering!
+        val suzuka = TrackCache.get(suzukaDef)
+        val lowDfSetup = Track(suzuka.geom, suzuka.gripScale, downforceOverride = 0.0)
+        val highDfSetup = Track(suzuka.geom, suzuka.gripScale, downforceOverride = 0.96)
+        val lowProf = ReferenceDriver.speedProfile(lowDfSetup, CarPerf.BASE)
+        val g = suzuka.geom
+        val fastCorner = g.corners.first { c ->
+            val vApex = g.interp(lowProf, c.apexS)
+            vApex in 36.0..66.0 && (c.exitS - c.entryS) >= 45.0
+        }
+
+        // Enter the fast corner +14% above the low-DF ideal speed on BOTH setups!
+        val entryS = fastCorner.entryS
+        val hotEntryV = g.interp(lowProf, entryS) * 1.14
+        val lowCar = CarSim(lowDfSetup, CarPerf.BASE).apply { s = entryS; v = hotEntryV; primeForFlyingStart() }
+        val highCar = CarSim(highDfSetup, CarPerf.BASE).apply { s = entryS; v = hotEntryV; primeForFlyingStart() }
+
+        var maxLowWide = 0.0
+        var maxHighWide = 0.0
+        repeat(120) {
+            if (!lowCar.pendingCrash) lowCar.step(0.55, 0.01)
+            if (!highCar.pendingCrash) highCar.step(0.55, 0.01)
+            maxLowWide = maxOf(maxLowWide, -lowCar.lat * fastCorner.dir)
+            maxHighWide = maxOf(maxHighWide, -highCar.lat * fastCorner.dir)
+        }
+        println(
+            "Low-DF vs High-DF cornering (Suzuka T${fastCorner.num} @ ${"%.1f".format(hotEntryV * 3.6)}kph): " +
+                "lowWide=${"%.2f".format(maxLowWide)}m (${"%.1f".format(lowCar.v * 3.6)}kph) vs " +
+                "highWide=${"%.2f".format(maxHighWide)}m (${"%.1f".format(highCar.v * 3.6)}kph)"
+        )
+        assertTrue(
+            "high-downforce setup holds the corner with much less grip loss / wide drift than low-downforce (highWide=${"%.2f".format(maxHighWide)}m vs lowWide=${"%.2f".format(maxLowWide)}m)",
+            lowCar.pendingCrash || maxHighWide < maxLowWide - 1.1
+        )
+        assertTrue(
+            "high-downforce setup carries higher corner-exit speed without scrubbing off grip (highV=${"%.1f".format(highCar.v * 3.6)} vs lowV=${"%.1f".format(lowCar.v * 3.6)} kph)",
+            lowCar.pendingCrash || highCar.v > lowCar.v + 0.8
+        )
+    }
 }

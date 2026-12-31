@@ -63,9 +63,13 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.21.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.22.0-debug.apk`.
 
 ## Changelog
+
+- **1.22.0** — Real F1 circuit-dependent variable downforce packages (`LOW DF → MAX DF`) & +1.0 s slower AI lap times:
+  - **Real 23-circuit aerodynamic downforce setups**: assigned researched FIA/F1 wing downforce levels (`0.00..1.00`, shown on the HUD `TrackPanel` as `LOW DF`, `MED-LOW DF`, `MED DF`, `MED-HIGH DF`, `HIGH DF`, `MAX DF`) across all 23 circuits — keeping Low Downforce (`Monza 0.00`, `Las Vegas 0.06`, `Baku 0.16`) at the light, slippery ~346 kph baseline while High / Max Downforce circuits (`Silverstone`, `Lusail`, `Suzuka`, `Barcelona`, `Zandvoort`, `Singapore`, `Hungaroring`, `Monaco 1.00`) generate up to `+78%` more aerodynamic cornering downforce, expand planted cornering grip reserve (`cornerGripMargin`), retain significantly more post-peak front & rear tyre bite, boost aero braking & corner-exit traction above 80 kph, and trade ~12 kph of straightaway drag top speed.
+  - **+1.0 s/lap slower AI pace (`AI_LAP_HANDICAP_SEC = 1.0`)**: slowed all 21 AI opponents by 1.0 second per lap across Practice classifications, Qualifying classifications (and Live Season auto-qualifying), Race lap tables, and live on-track `LiveRivalCar` physics calibration (`ratio.pow(2.15)`). 50 JVM unit tests pass.
 
 - **1.21.0** — Progressive corner-exit throttle easing, reflex collision-avoidance steering & proactive inside/outside turn overtake positioning:
   - **Must ease onto throttle out of corners**: rear traction headroom (`cleanThrottleCap`) now scales continuously across 1st–4th gear power-unit wheel torque (`0..176 kph`), actual rear lateral G load (`rearLatRatio`), and abrupt throttle-stab transients (`throttleSurge`) — requiring a progressive `~50% → 72% → 88% → 100%` squeeze as lateral load unwinds onto the exit straight. Mashing 100% throttle early lights up `LR`/`RR` red with twin rear rubber tracks, shows `W-SPIN` with rumble & tyre squeal, steps the tail out into oversteer, and cuts forward drive efficiency (`up to -58%` spin loss + slide scrub) so progressive easing exits corners faster.

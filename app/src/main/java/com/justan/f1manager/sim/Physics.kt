@@ -35,18 +35,24 @@ data class CarPerf(
     // scaling engine power by f raises terminal speed only as f^(1/3) (drag grows with v^2)
     fun scaled(f: Double): CarPerf = CarPerf(topSpeed * f.pow(1.0 / 3.0), accel * f, brake * f, grip * f)
 
+    /** Clean-air terminal top speed (m/s) accounting for the circuit's wing downforce/drag package. */
+    fun effectiveTopSpeed(downforce: Double = 0.0): Double =
+        topSpeed * (1.0 - 0.036 * downforce.coerceIn(0.0, 1.0))
+
     /** Throttle acceleration (m/s^2) at speed v: traction-limited low down, power-limited above ~50 m/s. */
-    fun accelAt(v: Double): Double {
+    fun accelAt(v: Double, downforce: Double = 0.0): Double {
         val powerLimited = accel * 49.0 / max(v, 4.0)
-        val tractionLimited = accel * (1.0 + 0.5 * AERO_K * v * v)
+        val tractionLimited = accel * (1.0 + 0.5 * aeroK(downforce) * v * v)
         return min(powerLimited, tractionLimited)
     }
 
-    /** Brake deceleration (m/s^2) at speed v: downforce-scaled (see AERO_K). */
-    fun brakeAt(v: Double): Double = brake * (0.60 + 0.60 * AERO_K * v * v)
+    /** Brake deceleration (m/s^2) at speed v: downforce-scaled (higher wing angle adds aero stopping load). */
+    fun brakeAt(v: Double, downforce: Double = 0.0): Double =
+        brake * (0.60 + 0.60 * aeroK(downforce) * v * v)
 
-    /** Aero drag + rolling resistance (m/s^2): c_d * v^2, ~6.5 m/s^2 at 320 kph. */
-    fun dragAt(v: Double): Double = 0.20 + 0.00078 * v * v
+    /** Aero drag + rolling resistance (m/s^2): low-DF baseline 0.00078 v^2, scaling up with wing angle. */
+    fun dragAt(v: Double, downforce: Double = 0.0): Double =
+        0.20 + (0.00078 + 0.00010 * downforce.coerceIn(0.0, 1.0)) * v * v
 
     /** Engine braking when off the throttle (m/s^2): strong in low gears, nearly gone in 8th. */
     fun engineBrakeAt(v: Double): Double {
@@ -55,23 +61,27 @@ data class CarPerf(
     }
 
     /**
-     * Aerodynamic lateral downforce (m/s^2): near-zero in 55-95 kph hairpins (so slow corners rely
-     * on ~1.7-2.0g mechanical tyre grip), building strongly through medium/fast corners and tapering
-     * at 280+ kph (2026 active-aero bleed) so sweepers still require lifting/modulation.
+     * Aerodynamic lateral downforce (m/s^2): low-downforce tracks (df = 0.0, Monza) keep our light,
+     * slippery baseline; high-downforce packages (df -> 1.0, Suzuka / Zandvoort / Singapore / Hungary /
+     * Monaco) generate up to +78% more aero downforce through medium & fast corners!
      */
-    fun aeroGripAt(v: Double): Double {
+    fun aeroGripAt(v: Double, downforce: Double = 0.0): Double {
         val v2 = v * v
-        return (0.00345 * v2) / (1.0 + 0.000072 * v2)
+        return (aeroLatA(downforce) * v2) / (1.0 + aeroLatB(downforce) * v2)
     }
 
-    fun gripAt(v: Double, trackGripScale: Double): Double =
-        grip * trackGripScale + aeroGripAt(v)
+    fun gripAt(v: Double, trackGripScale: Double, downforce: Double = 0.0): Double =
+        grip * trackGripScale + aeroGripAt(v, downforce)
 
     companion object {
-        /** Downforce: braking grip is multiplied by (1 + AERO_K * v^2). */
+        /** Downforce: braking grip is multiplied by (1 + aeroK(df) * v^2). */
         const val AERO_K = 0.00027
         const val AERO_LAT_A = 0.00345
         const val AERO_LAT_B = 0.000072
+
+        fun aeroK(downforce: Double): Double = AERO_K * (1.0 + 0.38 * downforce.coerceIn(0.0, 1.0))
+        fun aeroLatA(downforce: Double): Double = AERO_LAT_A * (1.0 + 0.78 * downforce.coerceIn(0.0, 1.0))
+        fun aeroLatB(downforce: Double): Double = AERO_LAT_B * (1.0 - 0.22 * downforce.coerceIn(0.0, 1.0))
         /** Gravity. */
         const val G0 = 9.81
         // Reference (ideal, aero-neutral) 2026 car: ~345 kph top speed
@@ -220,7 +230,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         rPath = k0 * v
         yawVel = rPath
         ayFilt = v * rPath
-        val gripBase = perf.gripAt(v, track.gripScale)
+        val gripBase = perf.gripAt(v, track.gripScale, track.downforce)
         val rearNorm = (WR_STATIC * v * v * k0 / max(WR_STATIC * gripBase, 1.0)).coerceIn(-0.90, 0.90)
         val frontNorm = (WF_STATIC * v * v * k0 / max(WF_STATIC * gripBase, 1.0)).coerceIn(-0.90, 0.90)
         yaw = alphaForNormalizedForce(rearNorm, PEAK_ALPHA_REAR) - (B_REAR * k0).coerceIn(-0.30, 0.30)
@@ -251,11 +261,15 @@ class CarSim(val track: Track, val perf: CarPerf) {
     private fun stepSub(input: Double, dt: Double) {
         val throttle = input.coerceIn(0.0, 1.0)
         val brake = (-input).coerceIn(0.0, 1.0)
+        val df = track.downforce
+        val baseTopSpeed = perf.effectiveTopSpeed(df)
+        // Wing aerodynamic load factor (0 below 80 kph hairpins -> 1 by 210 kph medium/fast corners)
+        val aeroLoadFrac = ((v - 22.0) / 36.0).coerceIn(0.0, 1.0)
 
-        // Downforce-scaled brake lock threshold: high-speed aero supports harder initial braking
-        // (~89% at 320 kph), tapering to ~79% at low speed, and unlocking promptly below 75%
-        val speedFrac = (v / perf.topSpeed).coerceIn(0.0, 1.0)
-        val lockThresh = BRAKE_LOCK_THRESHOLD + 0.10 * speedFrac * speedFrac
+        // Downforce-scaled brake lock threshold: high-downforce wings add extra vertical load under
+        // high-speed braking (up to ~93% before locking), tapering down at low speed
+        val speedFrac = (v / baseTopSpeed).coerceIn(0.0, 1.0)
+        val lockThresh = BRAKE_LOCK_THRESHOLD + (0.10 + 0.045 * df) * speedFrac * speedFrac
         val wasLocked = locked
         val lockedNow = if (locked) (brake > 0.75 && v > 12.0) else (brake > lockThresh && v > 14.0)
         if (lockedNow && !wasLocked) {
@@ -289,8 +303,8 @@ class CarSim(val track: Track, val perf: CarPerf) {
         }
         // Venturi ground-effect floor vortex stalls under large sideways drift angles (> ~5.5 deg),
         // dropping aero cornering grip up to 24% so drifting never cheats a tighter cornering radius!
-        val floorStall = 1.0 - 0.24 * ((abs(yaw) - 0.095) / 0.22).coerceIn(0.0, 1.0)
-        val gripBase = perf.gripAt(v, track.gripScale) * floorStall * (if (flatspot) 0.97 else 1.0)
+        val floorStall = 1.0 - (0.24 - 0.06 * df) * ((abs(yaw) - 0.095) / 0.22).coerceIn(0.0, 1.0)
+        val gripBase = perf.gripAt(v, track.gripScale, df) * floorStall * (if (flatspot) 0.97 else 1.0)
         // subtle tyre load sensitivity ((w/w0)^-0.04 polynomial avoids 4 libm pow() calls per 5 ms step)
         val capLF = gripBase * wLF * loadSens04(wLF / (0.5 * WF_STATIC)) * surfL
         val capRF = gripBase * wRF * loadSens04(wRF / (0.5 * WF_STATIC)) * surfR
@@ -315,16 +329,16 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
         // 1st-4th gear high wheel-torque multiplier (0..176 kph, tapering away in 5th-8th as aero plants the rear)
         val gearTorqueZone = ((49.0 - v) / 33.0).coerceIn(0.0, 1.0)
-        val driveDemand = if (v < perf.topSpeed) throttle * perf.accelAt(v) else 0.0
+        val driveDemand = if (v < baseTopSpeed) throttle * perf.accelAt(v, df) else 0.0
         val rearLatDemandEst = WR_STATIC * min(max(abs(v * rPath), abs(kHere * v * v)), gripBase * 1.30)
         val rearDriveRatio = (driveDemand * (1.12 + 0.28 * gearTorqueZone)) / rearPeak
         val rearLatRatio = rearLatDemandEst / rearPeak
         val rearCombined = sqrt(rearDriveRatio * rearDriveRatio + rearLatRatio * rearLatRatio)
 
         // Anchor corner-exit traction headroom on ACTUAL lateral tyre load (rearLatRatio):
-        // flat-out gentle kinks (like Monaco's pit straight, rearLatRatio < 0.20) stay 100% hooked up,
-        // while every loaded slow & medium corner exit (rearLatRatio = 0.75 -> 0.22 as you unwind)
-        // requires progressively easing onto the throttle (~50% -> 72% -> 88% -> 100%)!
+        // flat-out gentle kinks (like Monaco's pit straight, rearLatRatio < 0.22) stay 100% hooked up,
+        // while every loaded slow & medium corner exit requires progressively easing onto throttle —
+        // with high-downforce rear wings planting the rear tyres better once aero load builds (>80 kph)!
         val cornerLoad = max(
             ((rearLatRatio - 0.22) / 0.50).coerceIn(0.0, 1.05),
             ((abs(yaw) - 0.09) / 0.12).coerceIn(0.0, 1.0)
@@ -333,9 +347,10 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val straightCleanCap = 0.80 + 0.20 * (v / 24.0).coerceIn(0.0, 1.0)
         val cornerThrottleCut = cornerLoad * (0.20 + 0.25 * gearTorqueZone)
         val surgePenalty = throttleSurge * (0.09 * gearTorqueZone + 0.09 * cornerLoad.coerceAtMost(1.0))
-        val cleanThrottleCap = (straightCleanCap - cornerThrottleCut - surgePenalty).coerceIn(0.46, 0.99)
+        val aeroExitPlant = 0.09 * df * aeroLoadFrac
+        val cleanThrottleCap = (straightCleanCap - cornerThrottleCut - surgePenalty + aeroExitPlant).coerceIn(0.46, 0.99)
 
-        val excessThrottleWs = if (throttle > cleanThrottleCap && v < perf.topSpeed * 0.90) {
+        val excessThrottleWs = if (throttle > cleanThrottleCap && v < baseTopSpeed * 0.90) {
             ((throttle - cleanThrottleCap) / (1.0 - cleanThrottleCap).coerceAtLeast(0.13)).coerceIn(0.0, 1.0)
         } else 0.0
         val circleSpin = if (cornerLoad > 0.05 && throttle > 0.30) {
@@ -358,7 +373,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         // triggers front/rear trail-brake slip without robbing normal turn-in braking!
         // Skip combined-brake sqrt() entirely when not braking (>75% of substeps -> faster calibration!)
         if (brake > 0.30 && v > 11.0) {
-            val fBrakeNow = brake * perf.brakeAt(v)
+            val fBrakeNow = brake * perf.brakeAt(v, df)
             val fxFrontBrk = 0.64 * fBrakeNow
             val fxRearBrk = 0.36 * fBrakeNow + (1.0 - throttle) * perf.engineBrakeAt(v) * 0.85
             val latDemandNow = min(max(abs(v * rPath), abs(kHere * v * v)), gripBase * 1.25)
@@ -367,7 +382,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
 
             frontLockFrac = when {
                 locked -> 1.0
-                brake > 0.34 && cornerActive -> ((frontBrkComb - 1.12) / 0.30).coerceIn(0.0, 1.0)
+                brake > 0.34 && cornerActive -> ((frontBrkComb - 1.00) / 0.28).coerceIn(0.0, 1.0)
                 else -> 0.0
             }
             val combR = if (brake > 0.32 && cornerActive) ((rearBrkComb - 1.06) / 0.32).coerceIn(0.0, 1.0) else 0.0
@@ -401,7 +416,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         // First ~0.4s of wheelspin trims rear grip moderately into a catchable fishtail; holding
         // throttle past ~0.45s overheats the rear contact patch and breaks it loose into a spin
         val thermalBreak = ((wsSustained - 0.46) / 0.48).coerceIn(0.0, 1.0)
-        val rearSpinLoss = (0.48 * ws + 0.48 * thermalBreak).coerceAtMost(0.92)
+        val rearSpinLoss = ((0.48 * ws + 0.48 * thermalBreak) * (1.0 - 0.18 * df * aeroLoadFrac)).coerceAtMost(0.92)
         val rearTrailLockLoss = 0.18 * rearLockFrac
         val rearLatFactor = sqrt((1.0 - 0.28 * uxRear * uxRear).coerceAtLeast(0.45)) *
                 (1.0 - rearSpinLoss) * (1.0 - rearTrailLockLoss) * (1.0 - 0.34 * brakeOver) * (if (spinning) 0.55 else 1.0)
@@ -418,12 +433,14 @@ class CarSim(val track: Track, val perf: CarPerf) {
         // racing line, excess speed opens your arc off the guide; when braking or approaching the outer
         // 2.9 m of asphalt (edgeGuard), 100% of physical tyre grip is unlocked to make the corner!
         val gm = perf.grip * track.gripScale
+        val aLat = CarPerf.aeroLatA(df)
+        val bLat = CarPerf.aeroLatB(df)
         val vIdeal2 = if (absKAhead <= 1e-4) {
-            perf.topSpeed * perf.topSpeed * 2.0
+            baseTopSpeed * baseTopSpeed * 2.0
         } else {
-            val cIdeal = 0.92
-            val qa = absKAhead * CarPerf.AERO_LAT_B
-            val qb = absKAhead - cIdeal * (gm * CarPerf.AERO_LAT_B + CarPerf.AERO_LAT_A)
+            val cIdeal = ReferenceDriver.cornerGripMargin(df) + 0.085
+            val qa = absKAhead * bLat
+            val qb = absKAhead - cIdeal * (gm * bLat + aLat)
             val disc = (qb * qb + 4.0 * qa * cIdeal * gm).coerceAtLeast(0.0)
             ((-qb + sqrt(disc)) / (2.0 * qa)).coerceAtLeast(16.0)
         }
@@ -537,10 +554,10 @@ class CarSim(val track: Track, val perf: CarPerf) {
             val alphaR = -atan2(vy - B_REAR * yawVel, vxSafe)
             frontSlipRatio = abs(alphaF) / PEAK_ALPHA_FRONT
 
-            val rearMinTail = (0.76 - 0.14 * ws - 0.34 * thermalBreak).coerceIn(0.28, 0.78)
-            // Front tyres drop off sharply past peak slip (~46% kinetic tail) so entering a slow
-            // corner too fast genuinely plows wide tangentially until speed is bled off!
-            val fyF = frontLatCap * pacejka(alphaF, PEAK_ALPHA_FRONT, minTail = 0.46, falloffSpan = 1.15)
+            // High-downforce wings keep both axles more planted past peak slip Angle (less grip dropoff!)
+            val rearMinTail = (0.76 + 0.08 * df * aeroLoadFrac - 0.14 * ws - 0.34 * thermalBreak).coerceIn(0.28, 0.84)
+            val frontMinTail = 0.46 + 0.16 * df * aeroLoadFrac
+            val fyF = frontLatCap * pacejka(alphaF, PEAK_ALPHA_FRONT, minTail = frontMinTail, falloffSpan = 1.15 + 0.25 * df * aeroLoadFrac)
             val fyR = rearLatCap * pacejka(alphaR, PEAK_ALPHA_REAR, minTail = rearMinTail, falloffSpan = 2.3)
 
             // Crisp turn-in damping into corners, plus directional near-critical return damping
@@ -618,7 +635,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         val slideSeverity = max(slideYaw / 0.14, max(underScrub / 0.50, trailLockSlide)).coerceIn(0.0, 1.5)
 
         val tow = slipstream.coerceIn(0.0, 1.0)
-        val effTopSpeed = perf.topSpeed * (1.0 + 0.058 * tow)
+        val effTopSpeed = baseTopSpeed * (1.0 + 0.058 * tow)
         var accel = 0.0
         if (throttle > 0.0 && v < effTopSpeed) {
             // True Coulomb/Pacejka longitudinal traction: peak drive occurs right at cleanThrottleCap!
@@ -631,14 +648,14 @@ class CarSim(val track: Track, val perf: CarPerf) {
             }
             val slideTractionLoss = 0.78 * slideSeverity.coerceAtMost(1.0)
             val driveEff = (1.0 - slideTractionLoss) * cos(yaw).coerceAtLeast(0.12)
-            accel += effectiveThrottle * perf.accelAt(v) * driveEff
+            accel += effectiveThrottle * perf.accelAt(v, df) * driveEff
         }
         if (brake > 0.0) {
             // locked fronts still decelerate strongly via kinetic friction, ~28% down from threshold peak
-            accel -= brake * perf.brakeAt(v) * (if (locked) 0.70 else 1.0)
+            accel -= brake * perf.brakeAt(v, df) * (if (locked) 0.70 else 1.0)
         }
         // Aero drag (cut by up to 30% in the low-pressure slipstream wake) + engine braking
-        accel -= perf.dragAt(v) * (1.0 - 0.30 * tow)
+        accel -= perf.dragAt(v, df) * (1.0 - 0.30 * tow)
         accel -= (1.0 - throttle) * perf.engineBrakeAt(v)
 
         // Newtonian induced lateral-force drag + sliding rubber hysteresis + crossflow aero drag:
@@ -677,7 +694,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         ayFilt += (ayActual - ayFilt) * filtK
 
         // Preserve slipstream slingshot overspeed after pulling into clean air so drag bleeds it off naturally
-        val hardCap = if (tow > 0.005 || v > perf.topSpeed) perf.topSpeed * 1.068 else perf.topSpeed
+        val hardCap = if (tow > 0.005 || v > baseTopSpeed) baseTopSpeed * 1.068 else baseTopSpeed
         v = (v + accel * dt).coerceIn(0.0, hardCap)
 
         // ---- update per-wheel grip utilization (HUD LF/RF/LR/RR chips & world skid intensity) ----
@@ -741,7 +758,7 @@ class CarSim(val track: Track, val perf: CarPerf) {
         capLF: Double, capRF: Double, capLR: Double, capRR: Double
     ) {
         // Distribute axle lateral & longitudinal forces across left/right wheels by vertical load
-        val fBrakeTotal = brake * perf.brakeAt(v)
+        val fBrakeTotal = brake * perf.brakeAt(v, track.downforce)
         val fxFront = 0.64 * fBrakeTotal
         val fxRearBrake = 0.36 * fBrakeTotal + (if (brake > 0.08) (1.0 - (if (driveDemand > 0.0) 1.0 else 0.0)) * perf.engineBrakeAt(v) * 0.85 else 0.0)
 
@@ -1315,15 +1332,15 @@ class HotLapSession(
             val gridLongOff = CareerSim.gridSlotLongOffset(pGrid, rGrid)
             val gridSideLat = CareerSim.gridSlotCenterLat(rGrid)
 
-            // Calibrate each rival's physics CarPerf to their team/driver race pace while keeping
-            // authentic F1 straight-line top speed (~342-347 kph clean air, ~360-365 kph in a tow!)
+            // Calibrate each rival's physics CarPerf to their team/driver race pace (including the +1.0s
+            // AI handicap) while keeping authentic F1 straight-line top speed (~340-346 kph clean air)!
             val targetFlying = when {
                 ai.lapTimes.size >= 2 -> ai.lapTimes.drop(1).average()
                 ai.lapTimes.size == 1 -> (ai.lapTimes[0] - 2.6).coerceAtLeast(refSec * 0.96)
-                else -> refSec + 0.85
+                else -> refSec + CareerSim.AI_LAP_HANDICAP_SEC + 0.85
             }
-            val ratio = (refSec / targetFlying).coerceIn(0.90, 1.06)
-            val f = ratio.pow(1.68)
+            val ratio = (refSec / targetFlying).coerceIn(0.86, 1.06)
+            val f = ratio.pow(2.15)
             val rivalPerf = CarPerf(
                 topSpeed = CarPerf.BASE.topSpeed * ratio.pow(0.28),
                 accel = CarPerf.BASE.accel * f,
@@ -1563,7 +1580,9 @@ class HotLapSession(
         }
         val profNow = g.interp(refSpeedProfile, sim.s)
         val profAhead = min(g.interp(refSpeedProfile, s1), g.interp(refSpeedProfile, s2))
-        val approachingOrInTurn = abs(kTurn) > 0.0030 || profNow < perf.topSpeed - 5.0 || profAhead < perf.topSpeed - 8.0
+        val df = track.downforce
+        val playerCleanTop = perf.effectiveTopSpeed(df)
+        val approachingOrInTurn = abs(kTurn) > 0.0030 || profNow < playerCleanTop - 5.0 || profAhead < playerCleanTop - 8.0
 
         // 1. If already overlapping alongside a rival (-4.8..5.2 m), hold our parallel racing room cleanly
         var alongsideRival: LiveRivalCar? = null
@@ -1736,8 +1755,10 @@ class HotLapSession(
             val kHere = g.lineCurvAt(r.s)
             val absK = abs(kHere)
             val kAhead = g.lineCurvAt(r.s + 0.55 * r.v)
-            val baseTarget = if (r.finished) r.perf.topSpeed * 0.78 else g.interp(r.profile, r.s)
-            val inCornerZone = absK > 0.0040 || abs(kAhead) > 0.0052 || baseTarget < r.perf.topSpeed - 7.5
+            val df = track.downforce
+            val rCleanTop = r.perf.effectiveTopSpeed(df)
+            val baseTarget = if (r.finished) rCleanTop * 0.78 else g.interp(r.profile, r.s)
+            val inCornerZone = absK > 0.0040 || abs(kAhead) > 0.0052 || baseTarget < rCleanTop - 7.5
 
             // ---- 1. Real-F1 lateral lane selection (single-file trains & max 2-wide overtaking!) --
             var targetLat = r.gridSideLat * (1.0 - mSmooth) + lineLat * mSmooth
@@ -1926,8 +1947,8 @@ class HotLapSession(
             } else 1.0
 
             val tow = if (pullingOff || r.finished) 0.0 else r.slipstream.coerceIn(0.0, 1.0)
-            val effTop = r.perf.topSpeed * (1.0 + 0.058 * tow)
-            val onStraight = absK < 0.0028 && baseTarget >= r.perf.topSpeed - 0.35 && !r.finished
+            val effTop = rCleanTop * (1.0 + 0.058 * tow)
+            val onStraight = absK < 0.0028 && baseTarget >= rCleanTop - 0.35 && !r.finished
             val targetV = when {
                 pullingOff -> 8.0
                 onStraight -> effTop
@@ -1944,12 +1965,12 @@ class HotLapSession(
 
             var acc = 0.0
             if (throttle > 0.0 && r.v < effTop) {
-                acc += throttle * r.perf.accelAt(r.v)
+                acc += throttle * r.perf.accelAt(r.v, df)
             }
             if (brake > 0.0) {
-                acc -= brake * r.perf.brakeAt(r.v)
+                acc -= brake * r.perf.brakeAt(r.v, df)
             }
-            acc -= r.perf.dragAt(r.v) * (1.0 - 0.30 * tow)
+            acc -= r.perf.dragAt(r.v, df) * (1.0 - 0.30 * tow)
             acc -= (1.0 - throttle) * r.perf.engineBrakeAt(r.v)
 
             // ---- 2. Exact two-body kinematic F1 following (a_trail <= a_lead - closing^2 / 2*cushion):
@@ -1981,7 +2002,7 @@ class HotLapSession(
                 }
             }
 
-            val hardCap = if (tow > 0.005 || r.v > r.perf.topSpeed) r.perf.topSpeed * 1.068 else r.perf.topSpeed
+            val hardCap = if (tow > 0.005 || r.v > rCleanTop) rCleanTop * 1.068 else rCleanTop
             val vNext = (r.v + acc * dt).coerceIn(0.0, hardCap)
             r.lastAcc = (vNext - r.v) / dt
             val dsStep = 0.5 * (r.v + vNext) * dt
