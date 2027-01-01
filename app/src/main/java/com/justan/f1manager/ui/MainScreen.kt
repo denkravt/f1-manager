@@ -387,7 +387,7 @@ private fun WeekendCard(c: GameController, s: CareerState) {
                 DividerLine()
                 SessionRow(
                     title = "Race",
-                    subtitle = "5 laps · 1 dev pt per lap · top 10 score",
+                    subtitle = "3 laps · 1 dev pt per lap · top 10 score",
                     status = when {
                         s.raceDone -> "Finished P${s.gridPos}"
                         s.qualiDone -> "Grid P${s.gridPos} · ready"

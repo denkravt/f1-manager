@@ -167,7 +167,7 @@ private fun HowToContent() {
     Para("Brake lock-ups", "Braking harder than 80% (the red part of the pedal) locks the wheels: braking and steering both get worse. Stay in the amber zone for maximum braking.")
     Para("Practice — optional, 3 laps", "Three flying hot laps — you cross the line at speed, not from a standstill. Track limits are not policed, and every completed lap earns 1 development point. Skip it if you are short on time.")
     Para("Qualifying — best of 3", "Three separate flying hot laps. Any track-limits breach voids the lap. Your best valid lap sets your grid position. Every completed lap earns 1 development point.")
-    Para("Race — 5 laps", "Five consecutive laps from your qualifying position. Every completed lap earns 1 development point. Overtakes are calculated automatically: when your cumulative time closes on the car ahead, you take the place. Points go to the top 10.")
+    Para("Race — 3 laps", "Three consecutive laps from your qualifying position. Every completed lap earns 1 development point. Overtakes are calculated automatically: when your cumulative time closes on the car ahead, you take the place. Points go to the top 10.")
     Para("Career & Live Season", "Career: pick any 2026 team and your teammate, set logistics before every Grand Prix, and spend development points and cost-cap money on upgrades. Play any time — nothing is gated by the real calendar. Live Season: one-off practice, qualifying and race events at the real 2026 Grands Prix on their real dates.")
 }
 

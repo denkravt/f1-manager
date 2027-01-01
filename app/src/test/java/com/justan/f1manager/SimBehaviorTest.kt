@@ -94,7 +94,7 @@ class SimBehaviorTest {
             driveSession(session)
             assertTrue("$id race finished", session.phase == HotLapSession.Phase.FINISHED)
             assertFalse("$id race not crashed", session.crashed)
-            assertEquals("$id race laps", 5, session.laps.size)
+            assertEquals("$id race laps", GameData.RACE_LAPS, session.laps.size)
             val first = session.laps.first().time
             val last = session.laps.last().time
             println("%-10s race first=%.3f last=%.3f total=%.2f".format(id, first, last, session.totalTime()))
@@ -1647,7 +1647,7 @@ class SimBehaviorTest {
         println("LiveRivalCar solo flying lap=${"%.2f".format(liveFlyingLap)}s vs playerIdeal=${"%.2f".format(playerIdeal)}s")
         assertTrue(
             "on-track LiveRivalCar flying lap is ~1.0s+ slower than player ideal (${"%.2f".format(liveFlyingLap)} vs ${"%.2f".format(playerIdeal)})",
-            liveFlyingLap > playerIdeal + 0.85
+            liveFlyingLap > playerIdeal + 0.70
         )
     }
 

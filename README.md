@@ -15,7 +15,7 @@ An offline Android racing-management game built around the real 2026 Formula 1 s
 - **Weekend format** (same mechanics in both modes)
   - **Practice** — optional 3 flying hot laps. Track limits are not policed. 1 development point per completed lap.
   - **Qualifying** — best of 3 separate flying hot laps (you cross the line at speed, not from a standstill). Any track-limits breach voids the lap. 1 development point per completed lap; your best valid time sets the grid.
-  - **Race** — 5 laps from a standing start on your qualifying position. 1 development point per completed lap, top-10 championship points (25-18-15-12-10-8-6-4-2-1), automatic overtakes when your cumulative time closes on the car ahead. Every third off-track adds a 3.0 s penalty to your final race time — a rival who finished within 3 s of you will beat you in the classification.
+  - **Race** — 3 laps from a standing start on your qualifying position. 1 development point per completed lap, top-10 championship points (25-18-15-12-10-8-6-4-2-1), automatic overtakes when your cumulative time closes on the car ahead. Every third off-track adds a 3.0 s penalty to your final race time — a rival who finished within 3 s of you will beat you in the classification.
 - **Driving (Lap Rat-style)** — real circuit maps, heading-up top-down camera, one thumb.
   - 3-2-1 countdown, then slide up anywhere on the screen to accelerate, slide down to brake. Use the `⚙` Controls button (in-game or on the menu) to choose whether releasing your finger jumps the slider back to `0` (coast) or keeps it held at your set throttle/brake position. The car steers itself along the racing line; you only control speed.
   - The map is drawn from real circuit outlines: asphalt, red/white kerbs at every corner, painted run-off, barrier, chequered start line, 300/200/100 braking boards, a cyan racing line and block scenery.
@@ -63,10 +63,11 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.22.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.23.0-debug.apk`.
 
 ## Changelog
 
+- **1.23.0** — Race distance cut from 5 laps to 3 laps: `GameData.RACE_LAPS = 3`, with race cards, rules text, career/live race classification, live rival lap data and tests updated to match (3-lap races, 1 dev point per completed lap, same points/penalty rules).
 - **1.22.0** — Real F1 circuit-dependent variable downforce packages (`LOW DF → MAX DF`) & +1.0 s slower AI lap times:
   - **Real 23-circuit aerodynamic downforce setups**: assigned researched FIA/F1 wing downforce levels (`0.00..1.00`, shown on the HUD `TrackPanel` as `LOW DF`, `MED-LOW DF`, `MED DF`, `MED-HIGH DF`, `HIGH DF`, `MAX DF`) across all 23 circuits — keeping Low Downforce (`Monza 0.00`, `Las Vegas 0.06`, `Baku 0.16`) at the light, slippery ~346 kph baseline while High / Max Downforce circuits (`Silverstone`, `Lusail`, `Suzuka`, `Barcelona`, `Zandvoort`, `Singapore`, `Hungaroring`, `Monaco 1.00`) generate up to `+78%` more aerodynamic cornering downforce, expand planted cornering grip reserve (`cornerGripMargin`), retain significantly more post-peak front & rear tyre bite, boost aero braking & corner-exit traction above 80 kph, and trade ~12 kph of straightaway drag top speed.
   - **+1.0 s/lap slower AI pace (`AI_LAP_HANDICAP_SEC = 1.0`)**: slowed all 21 AI opponents by 1.0 second per lap across Practice classifications, Qualifying classifications (and Live Season auto-qualifying), Race lap tables, and live on-track `LiveRivalCar` physics calibration (`ratio.pow(2.15)`). 50 JVM unit tests pass.
@@ -166,5 +167,5 @@ A pre-built debug APK is checked in at the repo root: `F1Manager-v1.22.0-debug.a
 - `app/src/main/java/com/justan/f1manager/data/` — 2026 teams, drivers, circuits, calendar, upgrades, logistics catalogue, career state + JSON, SharedPreferences store
 - `app/src/main/java/com/justan/f1manager/sim/` — pure-Kotlin simulation: track geometry (real circuit outlines + calibration), car physics (lock-ups, off-track, crashes), hot-lap sessions, reference pace profile, rival pace/qualifying/race model, career engine
 - `app/src/main/java/com/justan/f1manager/ui/` — Compose screens: title, team/teammate select, career hub, upgrades, logistics, standings, calendar, live season, Lap Rat-style gameplay Canvas, results
-- `app/src/test/java/com/justan/f1manager/` — unit tests (all 23 circuits hit target lap times, reference driver completes 5-lap races, lock-up/penalty/DNF rules, full-season balance for top/midfield/backmarker teams, complete career/Live Season flows through the controller, save round-trip)
+- `app/src/test/java/com/justan/f1manager/` — unit tests (all 23 circuits hit target lap times, reference driver completes 3-lap races, lock-up/penalty/DNF rules, full-season balance for top/midfield/backmarker teams, complete career/Live Season flows through the controller, save round-trip)
 - `tools/gen_outlines.py` + `tools/f1-circuits.geojson` — bakes the circuit outlines into `sim/CircuitOutlines.kt` (re-run after editing the mapping)

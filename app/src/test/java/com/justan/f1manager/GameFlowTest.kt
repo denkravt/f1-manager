@@ -142,7 +142,7 @@ class GameFlowTest {
         // ---------- race
         assertTrue(c.startCareerSession(SessionMode.RACE))
         val (rSpec, rSession) = playCurrent(c)
-        assertEquals(5, rSession.laps.size)
+        assertEquals(3, rSession.laps.size)
         assertEquals(HotLapSession.Phase.FINISHED, rSession.phase)
         assertFalse(rSession.crashed)
         c.finishSession(rSpec, rSession)
@@ -163,7 +163,7 @@ class GameFlowTest {
         assertFalse(state.qualiDone)
         assertTrue(state.grid.isEmpty())
         assertTrue("result news first", state.news.first().startsWith("Round 1:"))
-        assertEquals(pSession.laps.size + 3 + 5, state.devPoints)
+        assertEquals(pSession.laps.size + 3 + 3, state.devPoints)
         assertTrue(store.saves > 0)
         assertNotNull(store.loadCareer())
         c.dismissResult(rSpec)
@@ -268,13 +268,13 @@ class GameFlowTest {
         val (rSpec, rSession) = playCurrent(c)
         assertEquals(22, rSpec.grid.size)
         assertTrue("live grid P${rSpec.playerGridPos}", rSpec.playerGridPos in 1..8)
-        assertEquals(5, rSession.laps.size)
+        assertEquals(3, rSession.laps.size)
         c.finishSession(rSpec, rSession)
         val rb = c.liveBests[round]!!
         // mclaren is ~4th best team by 2026 pace (paceDelta +0.29 s): a perfect drive lands P5-P7
         assertTrue("mclaren live race P${rb.racePos}", rb.racePos in 1..8)
         assertTrue("raceBestLap=${rb.raceBestLap} racePos=${rb.racePos} laps=${rSession.laps.map { "%.1f".format(it.time) }}", rb.raceBestLap > 60)
-        assertTrue(rb.raceTime > 300)
+        assertTrue(rb.raceTime > 180)
         val res = c.screen as Screen.Result
         assertFalse(res.data.headline.contains("pts"))
         c.dismissResult(rSpec)

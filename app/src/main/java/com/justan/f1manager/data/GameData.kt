@@ -110,7 +110,7 @@ object GameData {
     const val DEV_POINTS_PER_LAP = 1
     const val PRACTICE_LAPS = 3
     const val QUALI_ATTEMPTS = 3
-    const val RACE_LAPS = 5
+    const val RACE_LAPS = 3
     const val TRACK_LIMIT_PENALTY_SEC = 3.0
     const val TRACK_LIMIT_OFFS = 3
 

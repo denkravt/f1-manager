@@ -195,10 +195,10 @@ fun LiveRoundScreen(c: GameController, roundIdx: Int) {
         VSpace(12.dp)
         LiveEventCard(
             title = "Race",
-            subtitle = "5 laps · grid from your qualifying (or auto-quali)",
+            subtitle = "3 laps · grid from your qualifying (or auto-quali)",
             status = if (best != null && best.racePos > 0) "Finished P${best.racePos}" + (if (best.raceBestLap > 0) " · best ${HotLapSession.formatLap(best.raceBestLap)}" else "") else "Not raced yet",
             button = "Start race",
-            tag = "5 laps",
+            tag = "3 laps",
             primary = true
         ) { c.startLiveSession(SessionMode.RACE, roundIdx) }
         VSpace(14.dp)
