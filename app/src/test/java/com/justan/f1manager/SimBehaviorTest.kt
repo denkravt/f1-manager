@@ -1722,4 +1722,74 @@ class SimBehaviorTest {
             lowCar.pendingCrash || highCar.v > lowCar.v + 0.8
         )
     }
+
+    @Test
+    fun practiceSpinAdvancesToNextFreshFlyingLapAndAmgGtPaceCarNeverBeatsF1Cars() {
+        assertEquals("Practice format is 3 hot laps", 3, GameData.PRACTICE_LAPS)
+        assertEquals("Race distance is 3 laps", 3, GameData.RACE_LAPS)
+
+        // 1. Practice spin continuation: spinning on Lap 1 offers continuation onto fresh flying Lap 2 of 3
+        //    (attemptIndex advances 0 -> 1), and spinning on Lap 3 of 3 finishes Practice with no 4th lap!
+        val barca = TrackCache.get(GameData.circuitById["barcelona"]!!)
+        val p = HotLapSession(SessionMode.PRACTICE, barca, CarPerf.BASE)
+        p.begin()
+        assertEquals(0, p.attemptIndex)
+        while (p.approaching) p.step(0.0, 0.02)
+        assertTrue(driveToCornerExit(p.sim, barca))
+        var t = 0.0
+        while (t < 3.0 && p.phase == HotLapSession.Phase.RUNNING) {
+            p.step(1.0, 0.01)
+            t += 0.01
+        }
+        assertEquals("Spinning on Practice Lap 1 pauses with 2 laps left", HotLapSession.Phase.BETWEEN_ATTEMPTS, p.phase)
+        assertEquals("Failed lap was Practice Lap 1 (index 0)", 0, p.attemptIndex)
+
+        // Continue practice -> advances to Lap 2 of 3 on a fresh flying run-up!
+        p.startNextAttempt()
+        assertEquals(HotLapSession.Phase.RUNNING, p.phase)
+        assertEquals("Continuing advances to Practice Lap 2 of 3 (index 1)", 1, p.attemptIndex)
+        assertTrue("Starts on a fresh flying run-up", p.approaching)
+
+        // Complete Lap 2 cleanly -> seamlessly advances to Lap 3 of 3 (index 2) without stopping
+        val prof = ReferenceDriver.speedProfile(barca, CarPerf.BASE)
+        while (p.laps.size < 1 && p.phase == HotLapSession.Phase.RUNNING) {
+            val inp = if (p.approaching) 0.0 else ReferenceDriver.control(barca, prof, p.sim.s, p.sim.v)
+            p.step(inp, 0.02)
+        }
+        assertEquals("Lap 2 completed cleanly", 1, p.laps.size)
+        assertEquals("Now running continuous Lap 3 of 3 (index 2)", 2, p.attemptIndex)
+        assertEquals(HotLapSession.Phase.RUNNING, p.phase)
+
+        // Spin on Lap 3 of 3 (no laps remaining!) -> finishes Practice directly instead of offering a 4th lap
+        assertTrue(driveToCornerExit(p.sim, barca))
+        t = 0.0
+        while (t < 3.0 && p.phase == HotLapSession.Phase.RUNNING) {
+            p.step(1.0, 0.01)
+            t += 0.01
+        }
+        assertEquals("Spinning on final Practice Lap 3 ends Practice with no laps left", HotLapSession.Phase.FINISHED, p.phase)
+        assertEquals(1, p.laps.size)
+
+        // 2. AMG GT Pace Car never sets lap times faster than an F1 car across every circuit!
+        val backmarkerState = com.justan.f1manager.data.CareerState("cadillac", "bottas").also { it.initStandings() }
+        for ((roundIdx, circuit) in GameData.circuits.withIndex()) {
+            val track = TrackCache.get(circuit)
+            val playerBackmarkerTarget = CareerSim.playerTargetLap(circuit, roundIdx, backmarkerState)
+            val paceLap = CareerSim.paceCarTargetLap(playerBackmarkerTarget)
+            val paceCum = ReferenceDriver.paceCarCumTimes(track, CarPerf.BASE, paceLap)
+            val slowestAiQuali = CareerSim.buildQualiOpponents(circuit, roundIdx, backmarkerState)
+                .filter { it.time < 9000.0 }
+                .maxOf { it.time }
+
+            assertEquals("paceCarCumTimes matches target pace lap on ${circuit.id}", paceLap, paceCum[track.geom.n], 1e-3)
+            assertTrue(
+                "AMG GT Pace Car on ${circuit.id} (${"%.2f".format(paceLap)}s) is 3.3-4.4s slower than player F1 target (${"%.2f".format(playerBackmarkerTarget)}s)",
+                paceLap - playerBackmarkerTarget in 3.29..4.41
+            )
+            assertTrue(
+                "AMG GT Pace Car on ${circuit.id} (${"%.2f".format(paceLap)}s) is slower than every F1 car on the grid (slowest AI=${"%.2f".format(slowestAiQuali)}s)",
+                paceLap > slowestAiQuali + 0.3
+            )
+        }
+    }
 }

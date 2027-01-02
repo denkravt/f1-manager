@@ -232,7 +232,7 @@ class GameController(private val save: GameStore) {
         return ctx
     }
 
-    fun startLiveSession(mode: SessionMode, roundIdx: Int) {
+    fun startLiveSession(mode: SessionMode, roundIdx: Int, qualiTimeOverride: Double = -1.0) {
         val circuit = GameData.rounds[roundIdx].circuit
         val team = GameData.teamById[liveTeamId] ?: GameData.teams[0]
         val ctx = liveContext()
@@ -244,7 +244,7 @@ class GameController(private val save: GameStore) {
         var gridPos = 0
         if (mode == SessionMode.RACE) {
             val qOpp = CareerSim.buildQualiOpponents(circuit, roundIdx, ctx)
-            val savedBest = liveBests[roundIdx]?.qualiBest ?: -1.0
+            val savedBest = if (qualiTimeOverride > 0.0) qualiTimeOverride else (liveBests[roundIdx]?.qualiBest ?: -1.0)
             val pTime = if (savedBest > 0) savedBest else CareerSim.autoQualiTime(circuit, team.id, emptyList(), roundIdx, 0)
             val cls = CareerSim.qualiClassification(qOpp, pTime)
             grid = cls.map { it.driverId }
@@ -465,6 +465,23 @@ class GameController(private val save: GameStore) {
             crashCostM = crashCostM
         )
         screen = Screen.Result(data, spec)
+    }
+
+    /**
+     * Finalize Qualifying early once the player has completed at least one valid lap, lock in
+     * their grid slot & earned development points, and jump straight onto the Race starting grid.
+     */
+    fun finishQualifyingAndStartRace(spec: SessionSpec, session: HotLapSession) {
+        val best = session.bestLapTime()
+        if (spec.mode != SessionMode.QUALIFYING || best <= 0.0) return
+        session.crashed = false
+        session.abandon()
+        finishSession(spec, session)
+        if (spec.live) {
+            startLiveSession(SessionMode.RACE, spec.roundIdx, qualiTimeOverride = best)
+        } else {
+            startCareerSession(SessionMode.RACE)
+        }
     }
 
     // ------------------------------------------------------------- season rollover

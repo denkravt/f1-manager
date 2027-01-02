@@ -565,12 +565,14 @@ object ReferenceDriver {
     private val solvedPerfCache = HashMap<String, CarPerf>()
     private val standingCumCache = HashMap<String, DoubleArray>()
     private val flyingCumCache = HashMap<String, DoubleArray>()
+    private val paceCumCache = HashMap<String, DoubleArray>()
 
     @Synchronized
     fun clearCaches() {
         solvedPerfCache.clear()
         standingCumCache.clear()
         flyingCumCache.clear()
+        paceCumCache.clear()
     }
 
     /** Fast analytical lap-time estimate directly from the speed profile (~0.02 ms, no CarSim stepping). */
@@ -686,6 +688,74 @@ object ReferenceDriver {
         }
         synchronized(this) {
             flyingCumCache[key] = out
+        }
+        return out
+    }
+
+    /**
+     * Cumulative flying-lap time table (size n+1) for the FIA Mercedes-AMG GT Black Series Pace Car:
+     * closed-wheel twin-turbo V8 GT coupe (~315 kph straight-line ceiling, lower aero cornering downforce
+     * than an F1 floor, realistic corner-exit traction) calibrated to [targetPaceLap] (~3.3-4.4 s slower
+     * than an F1 car so it never outpaces an F1 car).
+     */
+    fun paceCarCumTimes(track: Track, f1Perf: CarPerf, targetPaceLap: Double): DoubleArray {
+        val key = "${track.def.id}|${"%.4f".format(track.gripScale)}|${"%.4f".format(f1Perf.grip)}|${"%.3f".format(targetPaceLap)}"
+        synchronized(this) {
+            paceCumCache[key]?.let { return it }
+        }
+        val g = track.geom
+        val n = g.n
+        // Closed-wheel GT coupe aero: fraction of F1 ground-effect downforce + ~315 kph V8 top speed
+        val gtDf = (track.downforce * 0.35).coerceIn(0.0, 0.35)
+        val topV = min(f1Perf.effectiveTopSpeed(track.downforce) * 0.915, 87.5)
+        val gtGrip = f1Perf.grip * track.gripScale * 0.85
+        val a = CarPerf.aeroLatA(gtDf) * 0.65
+        val b = CarPerf.aeroLatB(gtDf)
+        val c = 0.82
+        val vProf = DoubleArray(n)
+        for (i in 0 until n) {
+            val k = abs(g.lineCurv[i])
+            val vc = if (k <= 1e-5) {
+                topV
+            } else {
+                val qa = k * b
+                val qb = k - c * (gtGrip * b + a)
+                val disc = (qb * qb + 4.0 * qa * c * gtGrip).coerceAtLeast(0.0)
+                val v2 = (-qb + sqrt(disc)) / (2.0 * qa)
+                if (v2.isFinite() && v2 > 0.0) sqrt(v2) else topV
+            }
+            vProf[i] = min(vc, topV)
+        }
+        // Backward braking envelope
+        val bf = 0.64
+        repeat(2) {
+            for (pass in 0 until n) {
+                val i = n - 1 - pass
+                val next = vProf[(i + 1) % n]
+                val brk = f1Perf.brakeAt(next, gtDf) * 0.86
+                val allow = sqrt(next * next + 2.0 * bf * brk * g.ds).coerceAtMost(topV)
+                if (allow < vProf[i]) vProf[i] = allow
+            }
+        }
+        // Forward V8 acceleration envelope out of slow corners (no unrealistic teleporting!)
+        repeat(2) {
+            for (i in 0 until n) {
+                val nxt = (i + 1) % n
+                val vCur = vProf[i]
+                val netAcc = (f1Perf.accelAt(vCur, gtDf) * 0.90 - f1Perf.dragAt(vCur, gtDf)).coerceAtLeast(0.5)
+                val vAllow = sqrt(vCur * vCur + 2.0 * netAcc * g.ds).coerceAtMost(topV)
+                if (vAllow < vProf[nxt]) vProf[nxt] = vAllow
+            }
+        }
+        val raw = DoubleArray(n + 1)
+        for (i in 0 until n) {
+            val vMid = 0.5 * (vProf[i] + vProf[(i + 1) % n])
+            raw[i + 1] = raw[i] + g.ds / max(vMid, 4.0)
+        }
+        val scale = if (raw[n] > 0.5) targetPaceLap / raw[n] else 1.0
+        val out = DoubleArray(n + 1) { raw[it] * scale }
+        synchronized(this) {
+            paceCumCache[key] = out
         }
         return out
     }

@@ -63,10 +63,14 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.23.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.24.0-debug.apk`.
 
 ## Changelog
 
+- **1.24.0** — Practice spin continuation, FIA Mercedes-AMG GT Pace Car, and Qualifying "Skip to race":
+  - **3-hot-lap Practice spin continuation & 3-lap Race**: Practice runs 3 continuous flying hot laps (`PRAC 1/3..3/3`) while Race distance stays at 3 laps; spinning in Practice now consumes that lap and offers **`Continue — lap X of 3`** on a fresh flying run-up whenever laps remain (or finishes Practice cleanly on Lap 3 of 3 instead of restarting Practice).
+  - **FIA Mercedes-AMG GT Pace Car (`drawPaceCarAmgGt` + `paceCarCumTimes`)**: styled the Lap 1 on-track Pace Car as a closed-wheel FIA Mercedes-AMG GT coupe (vented long V8 bonnet, coupe greenhouse, flashing amber FIA roof lightbar, swan-neck GT rear wing) calibrated `~3.3–4.4 s/lap` slower than your F1 car (and slower than every F1 car on the 22-car grid) before switching to your own translucent F1 Ghost Car (`vs Prev lap`) on Lap 2+.
+  - **Qualifying "Skip to race →" between laps**: once at least 1 valid Qualifying lap has been completed, the between-laps card offers **`Skip to race →`** to lock in your grid position and dev points and jump straight onto the Race starting grid. 52 JVM unit tests pass.
 - **1.23.0** — Race distance cut from 5 laps to 3 laps: `GameData.RACE_LAPS = 3`, with race cards, rules text, career/live race classification, live rival lap data and tests updated to match (3-lap races, 1 dev point per completed lap, same points/penalty rules).
 - **1.22.0** — Real F1 circuit-dependent variable downforce packages (`LOW DF → MAX DF`) & +1.0 s slower AI lap times:
   - **Real 23-circuit aerodynamic downforce setups**: assigned researched FIA/F1 wing downforce levels (`0.00..1.00`, shown on the HUD `TrackPanel` as `LOW DF`, `MED-LOW DF`, `MED DF`, `MED-HIGH DF`, `HIGH DF`, `MAX DF`) across all 23 circuits — keeping Low Downforce (`Monza 0.00`, `Las Vegas 0.06`, `Baku 0.16`) at the light, slippery ~346 kph baseline while High / Max Downforce circuits (`Silverstone`, `Lusail`, `Suzuka`, `Barcelona`, `Zandvoort`, `Singapore`, `Hungaroring`, `Monaco 1.00`) generate up to `+78%` more aerodynamic cornering downforce, expand planted cornering grip reserve (`cornerGripMargin`), retain significantly more post-peak front & rear tyre bite, boost aero braking & corner-exit traction above 80 kph, and trade ~12 kph of straightaway drag top speed.

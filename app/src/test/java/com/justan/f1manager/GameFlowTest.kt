@@ -304,4 +304,68 @@ class GameFlowTest {
         assertEquals(22, state.driverPoints.size)
         assertTrue(state.driverPoints.values.all { it == 0 })
     }
+
+    @Test
+    fun qualifyingCanSkipDirectlyToRaceAfterAtLeastOneCompletedLap() {
+        val store = MemoryStore()
+        val c = GameController(store)
+        c.newCareer()
+        c.confirmTeamSelection("ferrari", "leclerc")
+        val state = c.career!!
+        assertNull(CareerSim.confirmLogistics(state, 0, "sea", "premium", "4star"))
+
+        assertTrue(c.startCareerSession(SessionMode.QUALIFYING))
+        val qPlay = c.screen as Screen.Play
+        val qSpec = qPlay.spec
+        val qSession = HotLapSession(qSpec.mode, qSpec.track, qSpec.perf)
+        qSession.begin()
+
+        // Void Attempt 1 (0 completed laps) -> Skip to race must NOT proceed without >= 1 completed lap
+        while (qSession.approaching) qSession.step(0.0, 0.02)
+        qSession.sim.lat = qSpec.track.geom.halfWidth + 3.0
+        qSession.step(0.0, 0.02)
+        assertEquals(HotLapSession.Phase.BETWEEN_ATTEMPTS, qSession.phase)
+        assertEquals(0, qSession.laps.size)
+        c.finishQualifyingAndStartRace(qSpec, qSession)
+        assertEquals("Cannot skip to race with 0 completed qualifying laps", SessionMode.QUALIFYING, (c.screen as Screen.Play).spec.mode)
+
+        // Complete Attempt 2 cleanly (1 completed lap, Attempt 3 still remaining) -> Skip to race jumps directly to Race!
+        qSession.startNextAttempt()
+        val prof = ReferenceDriver.speedProfile(qSession.track, qSession.perf)
+        while (qSession.phase == HotLapSession.Phase.RUNNING) {
+            val inp = if (qSession.approaching) 0.0 else ReferenceDriver.control(qSession.track, prof, qSession.sim.s, qSession.sim.v)
+            qSession.step(inp, 0.02)
+        }
+        assertEquals(HotLapSession.Phase.BETWEEN_ATTEMPTS, qSession.phase)
+        assertEquals(1, qSession.laps.size)
+        assertTrue(qSession.bestLapTime() > 60.0)
+
+        c.finishQualifyingAndStartRace(qSpec, qSession)
+        assertTrue("Qualifying marked complete in Career", state.qualiDone)
+        assertEquals("Awarded 1 dev point for the 1 completed qualifying lap", 1, state.devPoints)
+        val racePlay = c.screen as Screen.Play
+        assertEquals("Jumped directly into Race session", SessionMode.RACE, racePlay.spec.mode)
+        assertEquals(22, racePlay.spec.grid.size)
+        assertEquals(state.gridPos, racePlay.spec.playerGridPos)
+        assertTrue("Qualified near the front in Ferrari (P${state.gridPos})", state.gridPos in 1..4)
+
+        // Verify Live Season Skip-to-Race after 1 completed Qualifying lap as well
+        val liveCtrl = GameController(MemoryStore())
+        liveCtrl.liveTeamId = "mercedes"
+        liveCtrl.startLiveSession(SessionMode.QUALIFYING, 0)
+        val lqSpec = (liveCtrl.screen as Screen.Play).spec
+        val lqSession = HotLapSession(lqSpec.mode, lqSpec.track, lqSpec.perf).also { it.begin() }
+        val lProf = ReferenceDriver.speedProfile(lqSession.track, lqSession.perf)
+        while (lqSession.phase == HotLapSession.Phase.RUNNING) {
+            val inp = if (lqSession.approaching) 0.0 else ReferenceDriver.control(lqSession.track, lProf, lqSession.sim.s, lqSession.sim.v)
+            lqSession.step(inp, 0.02)
+        }
+        assertEquals(HotLapSession.Phase.BETWEEN_ATTEMPTS, lqSession.phase)
+        assertEquals(1, lqSession.laps.size)
+        liveCtrl.finishQualifyingAndStartRace(lqSpec, lqSession)
+        val liveRace = liveCtrl.screen as Screen.Play
+        assertEquals(SessionMode.RACE, liveRace.spec.mode)
+        assertTrue(liveRace.spec.live)
+        assertTrue("Live Race grid uses the 1-lap Qualifying result (P${liveRace.spec.playerGridPos})", liveRace.spec.playerGridPos in 1..4)
+    }
 }

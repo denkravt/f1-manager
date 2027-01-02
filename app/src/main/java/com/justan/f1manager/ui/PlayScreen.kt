@@ -256,6 +256,7 @@ private class TrackWorld(
     val brakingCorners: List<TrackCorner>,
     val refStand: DoubleArray,
     val refFly: DoubleArray,
+    val paceFly: DoubleArray,
     val mini: Path,
     val midX: Double,
     val midY: Double,
@@ -274,9 +275,19 @@ private class TrackWorld(
         return arr[i] + (arr[i + 1] - arr[i]) * t
     }
 
-    /** Inverse lookup: exact track arc-length s of the reference Pace Car at lap elapsed time [lapSec]. */
-    fun paceSAt(flying: Boolean, lapSec: Double): Double {
-        val arr = if (flying) refFly else refStand
+    /** Cumulative elapsed seconds of the AMG GT Pace Car at track arc-length [s]. */
+    fun paceRefAt(s: Double): Double {
+        var ss = s % totalLen
+        if (ss < 0) ss += totalLen
+        val f = (ss / ds).coerceIn(0.0, n.toDouble())
+        val i = f.toInt().coerceAtMost(n - 1)
+        val t = f - i
+        return paceFly[i] + (paceFly[i + 1] - paceFly[i]) * t
+    }
+
+    /** Inverse lookup: exact track arc-length s of the AMG GT Pace Car at lap elapsed time [lapSec]. */
+    fun paceSAt(lapSec: Double): Double {
+        val arr = paceFly
         val lapTotal = arr[n].coerceAtLeast(1.0)
         val tMod = ((lapSec % lapTotal) + lapTotal) % lapTotal
         var lo = 0
@@ -530,6 +541,7 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
     val kRef = if (fly[n] > 0.5) spec.targetLap / fly[n] else 1.0
     val refStand = DoubleArray(n + 1) { stand[it] * kRef }
     val refFly = DoubleArray(n + 1) { fly[it] * kRef }
+    val paceFly = ReferenceDriver.paceCarCumTimes(spec.track, spec.perf, CareerSim.paceCarTargetLap(spec.targetLap))
 
     val minX = g.x.min(); val maxX = g.x.max(); val minY = g.y.min(); val maxY = g.y.max()
     val span = max(maxX - minX, maxY - minY) * 1.14
@@ -547,7 +559,7 @@ private fun buildWorld(spec: SessionSpec): TrackWorld {
 
     return TrackWorld(
         center, lineP, curbs, paintRuns, buildings, checker, gridBoxes, boards, corners, brakingCorners,
-        refStand, refFly, mini, midX, midY, span, g.ds, n, totalLen
+        refStand, refFly, paceFly, mini, midX, midY, span, g.ds, n, totalLen
     )
 }
 
@@ -624,6 +636,7 @@ fun PlayScreen(
     sliderHoldMode: Boolean = false,
     onSliderHoldModeChange: (Boolean) -> Unit = {},
     onFinish: (HotLapSession) -> Unit,
+    onSkipToRace: ((HotLapSession) -> Unit)? = null,
     onAbort: () -> Unit
 ) {
     val session = remember(spec) {
@@ -783,7 +796,11 @@ fun PlayScreen(
                                 for (k in 0..1) {
                                     val b = world.totalLen * (k + 1) / 3.0
                                     if (before < b && sim.s >= b) {
-                                        val ref = session.previousLapGhost?.timeAtS(b) ?: world.refAt(session.useFlying(), b)
+                                        val ref = when {
+                                            session.previousLapGhost != null -> session.previousLapGhost!!.timeAtS(b)
+                                            spec.mode != SessionMode.RACE -> world.paceRefAt(b)
+                                            else -> world.refAt(session.useFlying(), b)
+                                        }
                                         val d = session.lapClock - ref
                                         sectorPop = Popup("S${k + 1}", fmtLap(session.lapClock), fmtDelta(d), d <= 0.0)
                                         sectorLeft = 2.4f
@@ -948,8 +965,17 @@ fun PlayScreen(
     val started = session.started
     val flying = session.useFlying()
     val prevGhost = session.previousLapGhost
-    val expectedLap = prevGhost?.lapTime ?: world.refAt(flying, world.totalLen)
-    val refAtNow = prevGhost?.timeAtS(sim.s) ?: world.refAt(flying, sim.s)
+    val usingPaceCar = spec.mode != SessionMode.RACE && prevGhost == null
+    val expectedLap = when {
+        prevGhost != null -> prevGhost.lapTime
+        usingPaceCar -> world.paceRefAt(world.totalLen)
+        else -> world.refAt(flying, world.totalLen)
+    }
+    val refAtNow = when {
+        prevGhost != null -> prevGhost.timeAtS(sim.s)
+        usingPaceCar -> world.paceRefAt(sim.s)
+        else -> world.refAt(flying, sim.s)
+    }
     val liveDelta = if (running && started) session.lapClock - refAtNow else 0.0
     val projected = expectedLap + liveDelta
     val pacePos = pacePosition(world.refAt(flying, world.totalLen), world.refAt(flying, world.totalLen) + (if (running && started) session.lapClock - world.refAt(flying, sim.s) else 0.0))
@@ -1183,8 +1209,8 @@ fun PlayScreen(
                 }
             }
 
-            // Translucent cyan Ghost F1 car on track during Practice & Qualifying hot laps:
-            // Lap 1 = Reference Pace Car; once >= 1 lap has been completed, switches to the player's previous lap attempt!
+            // On-track reference car during Practice & Qualifying hot laps:
+            // Lap 1 = FIA Mercedes-AMG GT Pace Car; once >= 1 lap is completed, switches to your F1 Ghost Car!
             if (spec.mode != SessionMode.RACE && started && running) {
                 val rotRad = Math.toRadians(rotDeg.toDouble())
                 val cosR = cos(rotRad)
@@ -1200,7 +1226,7 @@ fun PlayScreen(
                     ghostY = pt.second
                     ghostHead = pose.heading
                 } else {
-                    val paceS = world.paceSAt(flying, ghostClock)
+                    val paceS = world.paceSAt(ghostClock)
                     val pt = geom.carPoint(paceS, 0.0)
                     ghostX = pt.first
                     ghostY = pt.second
@@ -1215,7 +1241,11 @@ fun PlayScreen(
                     while (relH > Math.PI) relH -= 2.0 * Math.PI
                     while (relH < -Math.PI) relH += 2.0 * Math.PI
                     rotate(Math.toDegrees(relH).toFloat(), pivot = Offset(gx, gy)) {
-                        drawGhostCar(Offset(gx, gy), carLen, carW)
+                        if (prevGhost != null) {
+                            drawGhostCar(Offset(gx, gy), carLen, carW)
+                        } else {
+                            drawPaceCarAmgGt(Offset(gx, gy), carLen, carW, timeSec)
+                        }
                     }
                 }
             }
@@ -1471,7 +1501,7 @@ fun PlayScreen(
                         Column {
                             Label(
                                 when {
-                                    spec.mode == SessionMode.PRACTICE -> "LAP FAILED · PRACTICE ${min(session.laps.size + 1, session.totalLaps)} OF ${session.totalLaps}"
+                                    spec.mode == SessionMode.PRACTICE -> "LAP FAILED · PRACTICE ${min(session.attemptIndex + 1, session.totalLaps)} OF ${session.totalLaps}"
                                     voided -> "LAP FAILED · QUALIFYING ${session.attemptIndex + 1} OF ${session.attempts}"
                                     else -> "Qualifying · lap ${session.attemptIndex + 1} of ${session.attempts}"
                                 },
@@ -1506,16 +1536,19 @@ fun PlayScreen(
                             )
                             VSpace(14.dp)
                             if (spec.mode == SessionMode.PRACTICE) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                    GhostButton("End practice", height = 52.dp, modifier = Modifier.weight(1f)) {
-                                        session.abandon()
-                                        onFinish(session)
-                                    }
-                                    PrimaryButton("Try again", modifier = Modifier.weight(1f)) {
-                                        session.startNextAttempt()
-                                        resetForAttempt()
-                                        tick++
-                                    }
+                                val nextLapNum = min(session.attemptIndex + 2, session.totalLaps)
+                                PrimaryButton(
+                                    "Continue — lap $nextLapNum of ${session.totalLaps}",
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    session.startNextAttempt()
+                                    resetForAttempt()
+                                    tick++
+                                }
+                                VSpace(8.dp)
+                                GhostButton("End practice", height = 46.dp, modifier = Modifier.fillMaxWidth()) {
+                                    session.abandon()
+                                    onFinish(session)
                                 }
                             } else {
                                 PrimaryButton(
@@ -1525,6 +1558,16 @@ fun PlayScreen(
                                     session.startNextAttempt()
                                     resetForAttempt()
                                     tick++
+                                }
+                                if (onSkipToRace != null && session.bestLapTime() > 0.0) {
+                                    VSpace(8.dp)
+                                    GhostButton(
+                                        "Skip to race →",
+                                        height = 46.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        onSkipToRace(session)
+                                    }
                                 }
                             }
                         }
@@ -1544,7 +1587,7 @@ fun PlayScreen(
                             val title = when {
                                 spec.mode == SessionMode.RACE && session.crashed -> "Crashed out — DNF"
                                 spec.mode == SessionMode.RACE -> "Race complete"
-                                spec.mode == SessionMode.PRACTICE && session.crashed -> "Crashed out"
+                                spec.mode == SessionMode.PRACTICE && session.crashed && session.laps.isEmpty() -> "Crashed out"
                                 spec.mode == SessionMode.PRACTICE -> "Practice complete"
                                 session.crashed && session.laps.isEmpty() -> "Qualifying complete"
                                 else -> "Qualifying complete"
@@ -1853,6 +1896,98 @@ private fun DrawScope.drawGhostCar(c: Offset, len: Float, w: Float) {
     drawRoundRect(ghostStroke, topLeft = Offset(x - w * 0.335f, y + len * 0.382f), size = Size(w * 0.670f, len * 0.082f), cornerRadius = CornerRadius(w * 0.025f), style = st)
 }
 
+/**
+ * Top-down FIA Mercedes-AMG GT Black Series Pace / Safety Car coupe (~4.65 m x 1.98 m closed-fender GT):
+ * rendered semi-translucent on Lap 1 ("vs Pace car") before switching to your F1 Ghost Car on Lap 2+.
+ */
+private fun DrawScope.drawPaceCarAmgGt(c: Offset, f1Len: Float, f1W: Float, timeSec: Float) {
+    val x = c.x
+    val y = c.y
+    val len = f1Len * 0.86f
+    val w = f1W * 0.99f
+    val alpha = 0.78f
+    val amgRed = Color(0xFFD6282E).copy(alpha = alpha)
+    val amgDark = Color(0xFF1A1D1C).copy(alpha = alpha)
+    val glass = Color(0xFF111618).copy(alpha = 0.82f)
+    val trim = Color(0xFFEAECE9).copy(alpha = 0.72f)
+    val strokeW = (w * 0.042f).coerceAtLeast(1.0f)
+
+    // Carbon front splitter & rear diffuser lips
+    drawRoundRect(
+        amgDark,
+        topLeft = Offset(x - w * 0.44f, y - len * 0.495f),
+        size = Size(w * 0.88f, len * 0.09f),
+        cornerRadius = CornerRadius(w * 0.16f)
+    )
+    drawRoundRect(
+        amgDark,
+        topLeft = Offset(x - w * 0.43f, y + len * 0.405f),
+        size = Size(w * 0.86f, len * 0.09f),
+        cornerRadius = CornerRadius(w * 0.14f)
+    )
+
+    // Sculpted closed-wheel widebody AMG GT coupe shell (long bonnet, pinched waist, wide rear haunches)
+    val coupe = Path().apply {
+        moveTo(x, y - len * 0.482f)
+        quadraticTo(x + w * 0.36f, y - len * 0.475f, x + w * 0.46f, y - len * 0.35f)
+        lineTo(x + w * 0.47f, y - len * 0.12f)
+        quadraticTo(x + w * 0.43f, y + len * 0.04f, x + w * 0.48f, y + len * 0.24f)
+        quadraticTo(x + w * 0.47f, y + len * 0.44f, x + w * 0.32f, y + len * 0.475f)
+        lineTo(x - w * 0.32f, y + len * 0.475f)
+        quadraticTo(x - w * 0.47f, y + len * 0.44f, x - w * 0.48f, y + len * 0.24f)
+        quadraticTo(x - w * 0.43f, y + len * 0.04f, x - w * 0.47f, y - len * 0.12f)
+        lineTo(x - w * 0.46f, y - len * 0.35f)
+        quadraticTo(x - w * 0.36f, y - len * 0.475f, x, y - len * 0.482f)
+        close()
+    }
+    drawPath(coupe, amgRed)
+    drawPath(coupe, Color.Black.copy(alpha = 0.36f), style = Stroke(strokeW, join = StrokeJoin.Round))
+
+    // Side mirrors
+    drawRoundRect(amgRed, topLeft = Offset(x - w * 0.54f, y - len * 0.085f), size = Size(w * 0.09f, len * 0.045f), cornerRadius = CornerRadius(w * 0.02f))
+    drawRoundRect(amgRed, topLeft = Offset(x + w * 0.45f, y - len * 0.085f), size = Size(w * 0.09f, len * 0.045f), cornerRadius = CornerRadius(w * 0.02f))
+
+    // Panamericana nose grille + swept LED headlights
+    drawRoundRect(amgDark, topLeft = Offset(x - w * 0.23f, y - len * 0.480f), size = Size(w * 0.46f, len * 0.036f), cornerRadius = CornerRadius(w * 0.04f))
+    drawRoundRect(trim, topLeft = Offset(x - w * 0.42f, y - len * 0.430f), size = Size(w * 0.13f, len * 0.050f), cornerRadius = CornerRadius(w * 0.03f))
+    drawRoundRect(trim, topLeft = Offset(x + w * 0.29f, y - len * 0.430f), size = Size(w * 0.13f, len * 0.050f), cornerRadius = CornerRadius(w * 0.03f))
+
+    // Twin black AMG Black Series hood extractor vents on the long front V8 bonnet
+    drawRoundRect(amgDark, topLeft = Offset(x - w * 0.22f, y - len * 0.33f), size = Size(w * 0.12f, len * 0.14f), cornerRadius = CornerRadius(w * 0.025f))
+    drawRoundRect(amgDark, topLeft = Offset(x + w * 0.10f, y - len * 0.33f), size = Size(w * 0.12f, len * 0.14f), cornerRadius = CornerRadius(w * 0.025f))
+
+    // Wraparound smoked windshield + coupe greenhouse + tapered fastback rear glass
+    val greenhouse = Path().apply {
+        moveTo(x - w * 0.34f, y - len * 0.10f)
+        quadraticTo(x, y - len * 0.165f, x + w * 0.34f, y - len * 0.10f)
+        lineTo(x + w * 0.28f, y + len * 0.29f)
+        quadraticTo(x, y + len * 0.335f, x - w * 0.28f, y + len * 0.29f)
+        close()
+    }
+    drawPath(greenhouse, glass)
+    // Painted coupe roof panel inside the greenhouse
+    drawRoundRect(
+        amgRed,
+        topLeft = Offset(x - w * 0.26f, y - len * 0.015f),
+        size = Size(w * 0.52f, len * 0.175f),
+        cornerRadius = CornerRadius(w * 0.06f)
+    )
+
+    // FIA Safety Car roof lightbar (alternating left/right amber strobes + center white beacon)
+    val strobePhase = ((timeSec * 5.5f).toInt() and 1) == 0
+    val leftAmber = Color(0xFFFFA000).copy(alpha = if (strobePhase) 0.96f else 0.45f)
+    val rightAmber = Color(0xFFFFA000).copy(alpha = if (!strobePhase) 0.96f else 0.45f)
+    drawRoundRect(amgDark, topLeft = Offset(x - w * 0.30f, y + len * 0.042f), size = Size(w * 0.60f, len * 0.052f), cornerRadius = CornerRadius(w * 0.025f))
+    drawRoundRect(leftAmber, topLeft = Offset(x - w * 0.285f, y + len * 0.048f), size = Size(w * 0.21f, len * 0.040f), cornerRadius = CornerRadius(w * 0.02f))
+    drawRoundRect(trim, topLeft = Offset(x - w * 0.055f, y + len * 0.048f), size = Size(w * 0.11f, len * 0.040f), cornerRadius = CornerRadius(w * 0.015f))
+    drawRoundRect(rightAmber, topLeft = Offset(x + w * 0.075f, y + len * 0.048f), size = Size(w * 0.21f, len * 0.040f), cornerRadius = CornerRadius(w * 0.02f))
+
+    // High-mounted carbon swan-neck GT rear wing + wide LED taillights
+    drawRoundRect(amgDark, topLeft = Offset(x - w * 0.43f, y + len * 0.365f), size = Size(w * 0.86f, len * 0.062f), cornerRadius = CornerRadius(w * 0.025f))
+    drawRoundRect(Color(0xFFFF3B30).copy(alpha = 0.88f), topLeft = Offset(x - w * 0.41f, y + len * 0.452f), size = Size(w * 0.24f, len * 0.022f), cornerRadius = CornerRadius(w * 0.01f))
+    drawRoundRect(Color(0xFFFF3B30).copy(alpha = 0.88f), topLeft = Offset(x + w * 0.17f, y + len * 0.452f), size = Size(w * 0.24f, len * 0.022f), cornerRadius = CornerRadius(w * 0.01f))
+}
+
 private fun DrawScope.drawBoard(b: Board) {
     // board local axes: up = travel direction, right = driver's right
     val ux = b.tx; val uy = b.ty
@@ -2158,7 +2293,7 @@ private fun DriverCard(
     modifier: Modifier = Modifier
 ) {
     val modeTag = when (spec.mode) {
-        SessionMode.PRACTICE -> "PRAC ${min(session.laps.size + 1, session.totalLaps)}/${session.totalLaps}"
+        SessionMode.PRACTICE -> "PRAC ${min(session.attemptIndex + 1, session.totalLaps)}/${session.totalLaps}"
         SessionMode.QUALIFYING -> "Q ${session.attemptIndex + 1}/${session.attempts}"
         SessionMode.RACE -> "LAP ${min(session.laps.size + 1, session.totalLaps)}/${session.totalLaps}"
     }

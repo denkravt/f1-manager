@@ -275,7 +275,7 @@ private fun NextStepBlock(c: GameController, s: CareerState) {
                 }
                 VSpace(4.dp)
                 Text(
-                    "Practice is optional (3 laps, 1 dev point per lap). Qualifying is next either way.",
+                    "Practice is optional (3 hot laps, 1 dev point per lap). Qualifying is next either way.",
                     fontSize = 11.sp, color = InkSoft
                 )
             }
@@ -291,7 +291,7 @@ private fun NextStepBlock(c: GameController, s: CareerState) {
             }
             else -> {
                 Text(
-                    "You start P${s.gridPos}. Five laps, points for the top 10.",
+                    "You start P${s.gridPos}. Three laps, points for the top 10.",
                     fontSize = 12.sp, color = InkSoft
                 )
                 VSpace(8.dp)

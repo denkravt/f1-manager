@@ -86,6 +86,7 @@ private fun App(c: GameController) {
             sliderHoldMode = c.sliderHoldMode,
             onSliderHoldModeChange = { c.updateSliderHoldMode(it) },
             onFinish = { session -> c.finishSession(s.spec, session) },
+            onSkipToRace = { session -> c.finishQualifyingAndStartRace(s.spec, session) },
             onAbort = { c.abortSession(s.spec) }
         )
         is Screen.Result -> ResultScreen(c, s.data, s.spec)

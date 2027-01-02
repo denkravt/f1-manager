@@ -55,6 +55,15 @@ object CareerSim {
     /** Global AI lap-time handicap (s/lap) applied across Practice, Qualifying, and Race opponents. */
     const val AI_LAP_HANDICAP_SEC = 1.0
 
+    /**
+     * FIA Mercedes-AMG GT Pace Car target lap time: ~3.3-4.4 s slower per lap than the player's F1 target
+     * (and strictly slower than every F1 car on the 22-car grid) while staying close enough for readable deltas.
+     */
+    fun paceCarTargetLap(f1TargetLap: Double): Double {
+        val delta = (f1TargetLap * 0.046).coerceIn(3.3, 4.4)
+        return f1TargetLap + delta
+    }
+
     /** Ideal flying lap time of the reference (base) car at this circuit (cached on Track). */
     fun refLap(circuit: Circuit): Double {
         val t = TrackCache.get(circuit)

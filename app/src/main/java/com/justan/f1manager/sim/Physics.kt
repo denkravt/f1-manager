@@ -982,8 +982,9 @@ class GhostLap(
 }
 
 /**
- * One driving session: practice (3 continuous flying hot laps), qualifying (best of 3 separate flying
- * hot laps, any track-limits breach or spin voids the lap) or race (5 consecutive laps from a standing start).
+ * One driving session: practice (3 continuous flying hot laps; spins advance to the next remaining fresh lap),
+ * qualifying (best of 3 separate flying hot laps, any track-limits breach or spin voids the lap)
+ * or race (3 consecutive laps from a standing start).
  */
 class HotLapSession(
     val mode: SessionMode,
@@ -1106,7 +1107,7 @@ class HotLapSession(
 
     val isQualifying: Boolean get() = mode == SessionMode.QUALIFYING
     val progress: Double get() = when (mode) {
-        SessionMode.PRACTICE -> (laps.size + (lapClock / 80.0).coerceIn(0.0, 0.99)) / totalLaps
+        SessionMode.PRACTICE -> (attemptIndex + (lapClock / 80.0).coerceIn(0.0, 0.99)).coerceAtMost(totalLaps.toDouble()) / totalLaps
         SessionMode.QUALIFYING -> (attemptIndex + currentLap.coerceAtMost(1)) * 1.0 / attempts
         SessionMode.RACE -> (laps.size + lapClock / 80.0) / totalLaps
     }
@@ -1187,6 +1188,7 @@ class HotLapSession(
                 sim.reset()
                 resetSpinTracker()
                 started = false; elapsed = 0.0; lapClock = 0.0
+                attemptIndex = 0
                 currentLap = 0
                 offCount = 0; totalOffTracks = 0; totalLockups = 0
                 penaltiesSec = 0.0; racePenaltySec = 0.0
@@ -1269,10 +1271,16 @@ class HotLapSession(
         sim.pendingSpinEvent = false
     }
 
-    /** Call after a qualifying attempt has been recorded (or crashed) to move on. */
+    /** Call after a qualifying or practice attempt has been recorded (or failed) to move on. */
     fun nextAttempt() {
         if (mode == SessionMode.PRACTICE) {
-            phase = if (laps.size >= totalLaps) Phase.FINISHED else Phase.BETWEEN_ATTEMPTS
+            if (attemptIndex + 1 >= totalLaps) {
+                attemptIndex = totalLaps
+                phase = Phase.FINISHED
+                events.add(SessionEvent(EventKind.FINISH, "Practice complete"))
+            } else {
+                phase = Phase.BETWEEN_ATTEMPTS
+            }
             return
         }
         if (attemptIndex + 1 >= attempts) {
@@ -1284,12 +1292,14 @@ class HotLapSession(
         }
     }
 
-    /** From BETWEEN_ATTEMPTS: resume practice flying lap, or advance to the next qualifying attempt. */
+    /** From BETWEEN_ATTEMPTS: continue to the next remaining practice flying lap, or advance qualifying attempt. */
     fun startNextAttempt() {
         if (mode == SessionMode.PRACTICE) {
-            if (laps.size >= totalLaps) {
+            if (attemptIndex + 1 >= totalLaps) {
+                attemptIndex = totalLaps
                 phase = Phase.FINISHED
             } else {
+                attemptIndex++
                 beginAttempt()
             }
             return
@@ -2488,6 +2498,9 @@ class HotLapSession(
                 SessionMode.QUALIFYING -> {
                     finishQualifyingAttempt(void = true, headline = head, voidText = "You hit the barrier. This attempt will not set a time.")
                 }
+                SessionMode.PRACTICE -> {
+                    failPracticeLap(headline = head, detail = "You hit the barrier. This lap will not set a time.")
+                }
                 else -> {
                     voidHeadline = head
                     voidReason = "Wall contact ended the session."
@@ -2531,7 +2544,8 @@ class HotLapSession(
             SessionMode.PRACTICE -> {
                 currentLap = laps.size
                 sim.flatspot = false
-                if (laps.size >= totalLaps) {
+                attemptIndex++
+                if (attemptIndex >= totalLaps || laps.size >= totalLaps) {
                     phase = Phase.FINISHED
                     events.add(SessionEvent(EventKind.FINISH, "Practice complete"))
                 }
@@ -2543,7 +2557,8 @@ class HotLapSession(
         voidHeadline = headline
         voidReason = detail
         resetLapGhostRecorder(seedStartSample = false)
-        if (laps.size >= totalLaps) {
+        if (attemptIndex + 1 >= totalLaps) {
+            attemptIndex = totalLaps
             phase = Phase.FINISHED
             events.add(SessionEvent(EventKind.FINISH, "Practice complete"))
         } else {
