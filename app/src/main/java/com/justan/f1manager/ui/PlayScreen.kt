@@ -630,6 +630,9 @@ private class Toast(val title: String, val sub: String, val color: Color)
 
 // ------------------------------------------------------------------ screen
 
+internal fun initialSessionCountdown(mode: SessionMode): Float =
+    if (mode == SessionMode.RACE) COUNTDOWN_START else 0f
+
 @Composable
 fun PlayScreen(
     spec: SessionSpec,
@@ -664,22 +667,22 @@ fun PlayScreen(
     val geom = spec.track.geom
     val teamColor = Color(GameData.teamById[spec.teamId]?.color ?: 0xFF1F5A3D)
 
-    var tick by remember { mutableIntStateOf(0) }
-    var fastForward by remember { mutableStateOf(false) }
-    var showAbort by remember { mutableStateOf(false) }
-    var showControls by remember { mutableStateOf(false) }
+    var tick by remember(spec) { mutableIntStateOf(0) }
+    var fastForward by remember(spec) { mutableStateOf(false) }
+    var showAbort by remember(spec) { mutableStateOf(false) }
+    var showControls by remember(spec) { mutableStateOf(false) }
     val liveHoldMode by rememberUpdatedState(sliderHoldMode)
-    var countdown by remember { mutableFloatStateOf(if (spec.mode == SessionMode.RACE) COUNTDOWN_START else 0f) }
-    var shakeAmp by remember { mutableFloatStateOf(0f) }
-    var gPitchDp by remember { mutableFloatStateOf(0f) }
-    var timeSec by remember { mutableFloatStateOf(0f) }
-    var zoomFrac by remember { mutableFloatStateOf(0f) }
-    var toast by remember { mutableStateOf<Toast?>(null) }
-    var toastLeft by remember { mutableFloatStateOf(0f) }
-    var sectorPop by remember { mutableStateOf<Popup?>(null) }
-    var sectorLeft by remember { mutableFloatStateOf(0f) }
-    var lapPop by remember { mutableStateOf<Popup?>(null) }
-    var lapLeft by remember { mutableFloatStateOf(0f) }
+    var countdown by remember(spec) { mutableFloatStateOf(initialSessionCountdown(spec.mode)) }
+    var shakeAmp by remember(spec) { mutableFloatStateOf(0f) }
+    var gPitchDp by remember(spec) { mutableFloatStateOf(0f) }
+    var timeSec by remember(spec) { mutableFloatStateOf(0f) }
+    var zoomFrac by remember(spec) { mutableFloatStateOf(0f) }
+    var toast by remember(spec) { mutableStateOf<Toast?>(null) }
+    var toastLeft by remember(spec) { mutableFloatStateOf(0f) }
+    var sectorPop by remember(spec) { mutableStateOf<Popup?>(null) }
+    var sectorLeft by remember(spec) { mutableFloatStateOf(0f) }
+    var lapPop by remember(spec) { mutableStateOf<Popup?>(null) }
+    var lapLeft by remember(spec) { mutableFloatStateOf(0f) }
     var soundOn by remember { mutableStateOf(true) }
 
     // 64-bit frame-interpolated view state (eliminates fixed-step beat jitter between player & rivals)
@@ -1244,7 +1247,7 @@ fun PlayScreen(
                         if (prevGhost != null) {
                             drawGhostCar(Offset(gx, gy), carLen, carW)
                         } else {
-                            drawPaceCarAmgGt(Offset(gx, gy), carLen, carW, timeSec)
+                            drawPaceCarAmgGt(Offset(gx, gy), carLen, carW)
                         }
                     }
                 }
@@ -1897,95 +1900,67 @@ private fun DrawScope.drawGhostCar(c: Offset, len: Float, w: Float) {
 }
 
 /**
- * Top-down FIA Mercedes-AMG GT Black Series Pace / Safety Car coupe (~4.65 m x 1.98 m closed-fender GT):
- * rendered semi-translucent on Lap 1 ("vs Pace car") before switching to your F1 Ghost Car on Lap 2+.
+ * Translucent cyan Ghost FIA Mercedes-AMG GT Black Series Pace Car coupe (~4.65 m x 1.98 m closed-fender GT):
+ * rendered in the exact ghost-car wireframe/fill aesthetic (never a solid car!) on Lap 1 ("vs Pace car")
+ * before switching to your open-wheel F1 Ghost Car on Lap 2+.
  */
-private fun DrawScope.drawPaceCarAmgGt(c: Offset, f1Len: Float, f1W: Float, timeSec: Float) {
+private fun DrawScope.drawPaceCarAmgGt(c: Offset, f1Len: Float, f1W: Float) {
     val x = c.x
     val y = c.y
     val len = f1Len * 0.86f
     val w = f1W * 0.99f
-    val alpha = 0.78f
-    val amgRed = Color(0xFFD6282E).copy(alpha = alpha)
-    val amgDark = Color(0xFF1A1D1C).copy(alpha = alpha)
-    val glass = Color(0xFF111618).copy(alpha = 0.82f)
-    val trim = Color(0xFFEAECE9).copy(alpha = 0.72f)
-    val strokeW = (w * 0.042f).coerceAtLeast(1.0f)
+    val ghostFill = MapLine.copy(alpha = 0.14f)
+    val ghostDetail = MapLine.copy(alpha = 0.22f)
+    val ghostStroke = MapLine.copy(alpha = 0.78f)
+    val ghostInnerStroke = MapLine.copy(alpha = 0.56f)
+    val st = Stroke(width = (w * 0.045f).coerceAtLeast(1.1f), join = StrokeJoin.Round)
+    val stThin = Stroke(width = (w * 0.032f).coerceAtLeast(0.85f), join = StrokeJoin.Round)
 
-    // Carbon front splitter & rear diffuser lips
-    drawRoundRect(
-        amgDark,
-        topLeft = Offset(x - w * 0.44f, y - len * 0.495f),
-        size = Size(w * 0.88f, len * 0.09f),
-        cornerRadius = CornerRadius(w * 0.16f)
-    )
-    drawRoundRect(
-        amgDark,
-        topLeft = Offset(x - w * 0.43f, y + len * 0.405f),
-        size = Size(w * 0.86f, len * 0.09f),
-        cornerRadius = CornerRadius(w * 0.14f)
-    )
-
-    // Sculpted closed-wheel widebody AMG GT coupe shell (long bonnet, pinched waist, wide rear haunches)
+    // Sculpted closed-wheel widebody AMG GT coupe ghost outline (long V8 bonnet, pinched waist, wide rear haunches)
     val coupe = Path().apply {
-        moveTo(x, y - len * 0.482f)
-        quadraticTo(x + w * 0.36f, y - len * 0.475f, x + w * 0.46f, y - len * 0.35f)
+        moveTo(x, y - len * 0.485f)
+        quadraticTo(x + w * 0.36f, y - len * 0.478f, x + w * 0.46f, y - len * 0.35f)
         lineTo(x + w * 0.47f, y - len * 0.12f)
         quadraticTo(x + w * 0.43f, y + len * 0.04f, x + w * 0.48f, y + len * 0.24f)
-        quadraticTo(x + w * 0.47f, y + len * 0.44f, x + w * 0.32f, y + len * 0.475f)
-        lineTo(x - w * 0.32f, y + len * 0.475f)
+        quadraticTo(x + w * 0.47f, y + len * 0.44f, x + w * 0.32f, y + len * 0.478f)
+        lineTo(x - w * 0.32f, y + len * 0.478f)
         quadraticTo(x - w * 0.47f, y + len * 0.44f, x - w * 0.48f, y + len * 0.24f)
         quadraticTo(x - w * 0.43f, y + len * 0.04f, x - w * 0.47f, y - len * 0.12f)
         lineTo(x - w * 0.46f, y - len * 0.35f)
-        quadraticTo(x - w * 0.36f, y - len * 0.475f, x, y - len * 0.482f)
+        quadraticTo(x - w * 0.36f, y - len * 0.478f, x, y - len * 0.485f)
         close()
     }
-    drawPath(coupe, amgRed)
-    drawPath(coupe, Color.Black.copy(alpha = 0.36f), style = Stroke(strokeW, join = StrokeJoin.Round))
+    drawPath(coupe, ghostFill)
+    drawPath(coupe, ghostStroke, style = st)
 
-    // Side mirrors
-    drawRoundRect(amgRed, topLeft = Offset(x - w * 0.54f, y - len * 0.085f), size = Size(w * 0.09f, len * 0.045f), cornerRadius = CornerRadius(w * 0.02f))
-    drawRoundRect(amgRed, topLeft = Offset(x + w * 0.45f, y - len * 0.085f), size = Size(w * 0.09f, len * 0.045f), cornerRadius = CornerRadius(w * 0.02f))
+    // Side mirrors (ghost outline)
+    drawRoundRect(ghostStroke, topLeft = Offset(x - w * 0.535f, y - len * 0.085f), size = Size(w * 0.075f, len * 0.042f), cornerRadius = CornerRadius(w * 0.02f), style = stThin)
+    drawRoundRect(ghostStroke, topLeft = Offset(x + w * 0.460f, y - len * 0.085f), size = Size(w * 0.075f, len * 0.042f), cornerRadius = CornerRadius(w * 0.02f), style = stThin)
 
-    // Panamericana nose grille + swept LED headlights
-    drawRoundRect(amgDark, topLeft = Offset(x - w * 0.23f, y - len * 0.480f), size = Size(w * 0.46f, len * 0.036f), cornerRadius = CornerRadius(w * 0.04f))
-    drawRoundRect(trim, topLeft = Offset(x - w * 0.42f, y - len * 0.430f), size = Size(w * 0.13f, len * 0.050f), cornerRadius = CornerRadius(w * 0.03f))
-    drawRoundRect(trim, topLeft = Offset(x + w * 0.29f, y - len * 0.430f), size = Size(w * 0.13f, len * 0.050f), cornerRadius = CornerRadius(w * 0.03f))
+    // Twin AMG Black Series hood extractor vents on the long front V8 bonnet
+    drawRoundRect(ghostDetail, topLeft = Offset(x - w * 0.21f, y - len * 0.335f), size = Size(w * 0.115f, len * 0.135f), cornerRadius = CornerRadius(w * 0.025f))
+    drawRoundRect(ghostInnerStroke, topLeft = Offset(x - w * 0.21f, y - len * 0.335f), size = Size(w * 0.115f, len * 0.135f), cornerRadius = CornerRadius(w * 0.025f), style = stThin)
+    drawRoundRect(ghostDetail, topLeft = Offset(x + w * 0.095f, y - len * 0.335f), size = Size(w * 0.115f, len * 0.135f), cornerRadius = CornerRadius(w * 0.025f))
+    drawRoundRect(ghostInnerStroke, topLeft = Offset(x + w * 0.095f, y - len * 0.335f), size = Size(w * 0.115f, len * 0.135f), cornerRadius = CornerRadius(w * 0.025f), style = stThin)
 
-    // Twin black AMG Black Series hood extractor vents on the long front V8 bonnet
-    drawRoundRect(amgDark, topLeft = Offset(x - w * 0.22f, y - len * 0.33f), size = Size(w * 0.12f, len * 0.14f), cornerRadius = CornerRadius(w * 0.025f))
-    drawRoundRect(amgDark, topLeft = Offset(x + w * 0.10f, y - len * 0.33f), size = Size(w * 0.12f, len * 0.14f), cornerRadius = CornerRadius(w * 0.025f))
-
-    // Wraparound smoked windshield + coupe greenhouse + tapered fastback rear glass
+    // Wraparound windshield + coupe greenhouse + tapered fastback rear glass outline
     val greenhouse = Path().apply {
-        moveTo(x - w * 0.34f, y - len * 0.10f)
-        quadraticTo(x, y - len * 0.165f, x + w * 0.34f, y - len * 0.10f)
-        lineTo(x + w * 0.28f, y + len * 0.29f)
-        quadraticTo(x, y + len * 0.335f, x - w * 0.28f, y + len * 0.29f)
+        moveTo(x - w * 0.335f, y - len * 0.10f)
+        quadraticTo(x, y - len * 0.165f, x + w * 0.335f, y - len * 0.10f)
+        lineTo(x + w * 0.275f, y + len * 0.285f)
+        quadraticTo(x, y + len * 0.33f, x - w * 0.275f, y + len * 0.285f)
         close()
     }
-    drawPath(greenhouse, glass)
-    // Painted coupe roof panel inside the greenhouse
-    drawRoundRect(
-        amgRed,
-        topLeft = Offset(x - w * 0.26f, y - len * 0.015f),
-        size = Size(w * 0.52f, len * 0.175f),
-        cornerRadius = CornerRadius(w * 0.06f)
-    )
+    drawPath(greenhouse, ghostDetail)
+    drawPath(greenhouse, ghostInnerStroke, style = stThin)
 
-    // FIA Safety Car roof lightbar (alternating left/right amber strobes + center white beacon)
-    val strobePhase = ((timeSec * 5.5f).toInt() and 1) == 0
-    val leftAmber = Color(0xFFFFA000).copy(alpha = if (strobePhase) 0.96f else 0.45f)
-    val rightAmber = Color(0xFFFFA000).copy(alpha = if (!strobePhase) 0.96f else 0.45f)
-    drawRoundRect(amgDark, topLeft = Offset(x - w * 0.30f, y + len * 0.042f), size = Size(w * 0.60f, len * 0.052f), cornerRadius = CornerRadius(w * 0.025f))
-    drawRoundRect(leftAmber, topLeft = Offset(x - w * 0.285f, y + len * 0.048f), size = Size(w * 0.21f, len * 0.040f), cornerRadius = CornerRadius(w * 0.02f))
-    drawRoundRect(trim, topLeft = Offset(x - w * 0.055f, y + len * 0.048f), size = Size(w * 0.11f, len * 0.040f), cornerRadius = CornerRadius(w * 0.015f))
-    drawRoundRect(rightAmber, topLeft = Offset(x + w * 0.075f, y + len * 0.048f), size = Size(w * 0.21f, len * 0.040f), cornerRadius = CornerRadius(w * 0.02f))
+    // FIA Safety Car roofbar ghost contour
+    drawRoundRect(ghostFill, topLeft = Offset(x - w * 0.28f, y + len * 0.038f), size = Size(w * 0.56f, len * 0.048f), cornerRadius = CornerRadius(w * 0.022f))
+    drawRoundRect(ghostStroke, topLeft = Offset(x - w * 0.28f, y + len * 0.038f), size = Size(w * 0.56f, len * 0.048f), cornerRadius = CornerRadius(w * 0.022f), style = stThin)
 
-    // High-mounted carbon swan-neck GT rear wing + wide LED taillights
-    drawRoundRect(amgDark, topLeft = Offset(x - w * 0.43f, y + len * 0.365f), size = Size(w * 0.86f, len * 0.062f), cornerRadius = CornerRadius(w * 0.025f))
-    drawRoundRect(Color(0xFFFF3B30).copy(alpha = 0.88f), topLeft = Offset(x - w * 0.41f, y + len * 0.452f), size = Size(w * 0.24f, len * 0.022f), cornerRadius = CornerRadius(w * 0.01f))
-    drawRoundRect(Color(0xFFFF3B30).copy(alpha = 0.88f), topLeft = Offset(x + w * 0.17f, y + len * 0.452f), size = Size(w * 0.24f, len * 0.022f), cornerRadius = CornerRadius(w * 0.01f))
+    // High-mounted swan-neck GT rear wing ghost outline
+    drawRoundRect(ghostFill, topLeft = Offset(x - w * 0.42f, y + len * 0.368f), size = Size(w * 0.84f, len * 0.060f), cornerRadius = CornerRadius(w * 0.025f))
+    drawRoundRect(ghostStroke, topLeft = Offset(x - w * 0.42f, y + len * 0.368f), size = Size(w * 0.84f, len * 0.060f), cornerRadius = CornerRadius(w * 0.025f), style = st)
 }
 
 private fun DrawScope.drawBoard(b: Board) {

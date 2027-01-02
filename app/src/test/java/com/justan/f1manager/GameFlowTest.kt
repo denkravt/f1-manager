@@ -344,6 +344,9 @@ class GameFlowTest {
         assertTrue("Qualifying marked complete in Career", state.qualiDone)
         assertEquals("Awarded 1 dev point for the 1 completed qualifying lap", 1, state.devPoints)
         val racePlay = c.screen as Screen.Play
+        assertTrue("New Race SessionSpec instance triggers fresh key(spec) PlayScreen mount", racePlay.spec !== qSpec)
+        assertEquals("Qualifying initial countdown is 0s", 0f, com.justan.f1manager.ui.initialSessionCountdown(qSpec.mode), 1e-6f)
+        assertEquals("Race initial countdown starts at 3-2-1 (2.4s)", 2.4f, com.justan.f1manager.ui.initialSessionCountdown(racePlay.spec.mode), 1e-6f)
         assertEquals("Jumped directly into Race session", SessionMode.RACE, racePlay.spec.mode)
         assertEquals(22, racePlay.spec.grid.size)
         assertEquals(state.gridPos, racePlay.spec.playerGridPos)

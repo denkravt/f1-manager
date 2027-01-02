@@ -63,10 +63,11 @@ Requirements: JDK 17 and Android SDK (compileSdk 36). Everything else comes from
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A pre-built debug APK is checked in at the repo root: `F1Manager-v1.24.0-debug.apk`.
+A pre-built debug APK is checked in at the repo root: `F1Manager-v1.24.1-debug.apk`.
 
 ## Changelog
 
+- **1.24.1** — Fixed Race start 3-2-1 countdown freeze when using Qualifying "Skip to race →" (`key(s.spec)` + `remember(spec)` per-session state reset) and rendered the Mercedes-AMG GT Pace Car in the translucent cyan ghost-car wireframe/fill style rather than solid paint.
 - **1.24.0** — Practice spin continuation, FIA Mercedes-AMG GT Pace Car, and Qualifying "Skip to race":
   - **3-hot-lap Practice spin continuation & 3-lap Race**: Practice runs 3 continuous flying hot laps (`PRAC 1/3..3/3`) while Race distance stays at 3 laps; spinning in Practice now consumes that lap and offers **`Continue — lap X of 3`** on a fresh flying run-up whenever laps remain (or finishes Practice cleanly on Lap 3 of 3 instead of restarting Practice).
   - **FIA Mercedes-AMG GT Pace Car (`drawPaceCarAmgGt` + `paceCarCumTimes`)**: styled the Lap 1 on-track Pace Car as a closed-wheel FIA Mercedes-AMG GT coupe (vented long V8 bonnet, coupe greenhouse, flashing amber FIA roof lightbar, swan-neck GT rear wing) calibrated `~3.3–4.4 s/lap` slower than your F1 car (and slower than every F1 car on the 22-car grid) before switching to your own translucent F1 Ghost Car (`vs Prev lap`) on Lap 2+.

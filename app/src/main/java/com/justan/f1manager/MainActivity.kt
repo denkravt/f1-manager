@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import com.justan.f1manager.data.GameData
 import com.justan.f1manager.sim.CareerSim
@@ -81,14 +82,16 @@ private fun App(c: GameController) {
         Screen.Calendar -> CalendarScreen(c)
         Screen.LiveRounds -> LiveRoundsScreen(c)
         is Screen.LiveRound -> LiveRoundScreen(c, s.roundIdx)
-        is Screen.Play -> PlayScreen(
-            spec = s.spec,
-            sliderHoldMode = c.sliderHoldMode,
-            onSliderHoldModeChange = { c.updateSliderHoldMode(it) },
-            onFinish = { session -> c.finishSession(s.spec, session) },
-            onSkipToRace = { session -> c.finishQualifyingAndStartRace(s.spec, session) },
-            onAbort = { c.abortSession(s.spec) }
-        )
+        is Screen.Play -> key(s.spec) {
+            PlayScreen(
+                spec = s.spec,
+                sliderHoldMode = c.sliderHoldMode,
+                onSliderHoldModeChange = { c.updateSliderHoldMode(it) },
+                onFinish = { session -> c.finishSession(s.spec, session) },
+                onSkipToRace = { session -> c.finishQualifyingAndStartRace(s.spec, session) },
+                onAbort = { c.abortSession(s.spec) }
+            )
+        }
         is Screen.Result -> ResultScreen(c, s.data, s.spec)
     }
     if (c.showControlsSettings && s !is Screen.Play) {
